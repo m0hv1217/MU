@@ -19,16 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-注意 / Note
-
-本项目采用 MIT 许可证。但仓库中**不包含**以下内容，它们各自有其许可证，请勿把 MIT 认为适用于它们：
-
-1. 神经网络模型权重（YOLOv8 / InsightFace / 3D-Speaker）。详见 NOTICE.md。
-2. 第三方库（AndroidX、Jetpack Compose、CameraX、ONNX Runtime 等）。详见 NOTICE.md。
-
-The MIT license above applies to this repository's own source code only.
-It does NOT cover the neural-network model weights (not included here) or the
-third-party libraries listed in NOTICE.md, each of which keeps its own license.
