@@ -1,0 +1,7 @@
+# 目-MU v2.0 预构建包校验值（SHA-256）
+# 校验方法：Windows  powershell -c "Get-FileHash <文件> -Algorithm SHA256"
+#           Linux/macOS  shasum -a 256 <文件>
+#           macOS 也可  shasum -a 256 <文件>
+
+39b3d0d467fb5a744befd74fb14dcf27d02117677620269940409cf95f6301fd  mu-arm64-v8a.apk  (50210377 bytes)
+45da445a4e59b03384c2a663bc2f698b941eeb056f6dd0cf9ddca4d837e1d1c6  mu-armv7.apk  (44802277 bytes)

@@ -112,6 +112,26 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 模拟器用的 x86 / x86_64 包，以及超过 GitHub 单文件 100 MB 限制的通用版，请自行用 `./gradlew :app:assembleDebug` 构建。
 
+### 校验下载完整性（SHA-256）
+
+| 文件 | 大小 | SHA-256 |
+|---|---|---|
+| `mu-arm64-v8a.apk` | 50,210,377 字节 | `39b3d0d467fb5a744befd74fb14dcf27d02117677620269940409cf95f6301fd` |
+| `mu-armv7.apk` | 44,802,277 字节 | `45da445a4e59b03384c2a663bc2f698b941eeb056f6dd0cf9ddca4d837e1d1c6` |
+
+校验命令：
+
+```powershell
+# Windows
+Get-FileHash .\mu-arm64-v8a.apk -Algorithm SHA256
+```
+```bash
+# Linux / macOS
+shasum -a 256 mu-arm64-v8a.apk
+```
+
+也可以直接对照 [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)。
+
 ## 模型需要你自己准备（重要）
 
 **仓库里不包含任何模型权重**，原因见 [NOTICE.md](NOTICE.md)（YOLO 是 AGPL、InsightFace 权重仅限非商用）。

@@ -89,6 +89,22 @@ Outputs are **debug-signed**; replace with your own release keystore before publ
 
 Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-file limit) are not shipped — run `./gradlew :app:assembleDebug` yourself.
 
+### Verify the download (SHA-256)
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `mu-arm64-v8a.apk` | 50,210,377 bytes | `39b3d0d467fb5a744befd74fb14dcf27d02117677620269940409cf95f6301fd` |
+| `mu-armv7.apk` | 44,802,277 bytes | `45da445a4e59b03384c2a663bc2f698b941eeb056f6dd0cf9ddca4d837e1d1c6` |
+
+```bash
+shasum -a 256 mu-arm64-v8a.apk     # Linux / macOS
+```
+```powershell
+Get-FileHash .\mu-arm64-v8a.apk -Algorithm SHA256   # Windows
+```
+
+See also [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt).
+
 ## Models are NOT included
 
 No model weights are shipped here — see [NOTICE.md](NOTICE.md)
