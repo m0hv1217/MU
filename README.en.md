@@ -80,9 +80,14 @@ Outputs are **debug-signed**; replace with your own release keystore before publ
 
 ## Prebuilt APKs
 
-[`releases/`](releases) contains four split APKs below GitHub's 100 MB per-file limit
-(arm64 / armv7 / x86_64 / x86). The universal APK exceeds 100 MB — build it yourself
-or fetch it from the Releases page.
+[`releases/`](releases) contains two splits that real phones need:
+
+| File | For | Size |
+|---|---|---|
+| `mu-arm64-v8a.apk` | modern phones | 47.9 MB |
+| `mu-armv7.apk` | older 32-bit ARM phones | 42.7 MB |
+
+Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-file limit) are not shipped — run `./gradlew :app:assembleDebug` yourself.
 
 ## Models are NOT included
 

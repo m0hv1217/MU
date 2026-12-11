@@ -103,8 +103,14 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 ## 预构建安装包
 
-[`releases/`](releases) 里放了四个小于 100 MB 的分包（arm64 / armv7 / x86_64 / x86）。
-通用版超过 GitHub 单文件 100 MB 限制，请自行构建，或从 Releases 页面下载。
+[`releases/`](releases) 里放了两个真机用得上的分包：
+
+| 文件 | 适用 | 大小 |
+|---|---|---|
+| `mu-arm64-v8a.apk` | 主流手机（2017 年后的基本都是） | 47.9 MB |
+| `mu-armv7.apk` | 老手机（32 位 ARM） | 42.7 MB |
+
+模拟器用的 x86 / x86_64 包，以及超过 GitHub 单文件 100 MB 限制的通用版，请自行用 `./gradlew :app:assembleDebug` 构建。
 
 ## 模型需要你自己准备（重要）
 
