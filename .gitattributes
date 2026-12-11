@@ -1,0 +1,16 @@
+# 统一换行，避免 Windows/Linux 互相改动整份文件
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.apk binary
+*.jar binary
+*.png binary
+*.jpg binary
+*.onnx binary
+*.wav binary
+*.mp4 binary
+
+# Windows 脚本保持 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

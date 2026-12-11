@@ -1,0 +1,43 @@
+# ---- Android / Gradle ----
+.gradle/
+local.properties
+local.properties.bak
+.idea/
+*.iml
+.DS_Store
+captures/
+.cxx/
+.externalNativeBuild/
+build/
+app/build/
+.gradle-home/
+.kotlin/
+
+# ---- 模型权重：许可证受限，绝不入库 ----
+*.onnx
+*.pt
+*.pth
+*.tflite
+*.pdmodel
+
+# ---- 大文件：通用版 APK 超过 GitHub 单文件 100MB 限制 ----
+releases/通用版（超100MB，走Releases或自行构建）/
+
+# ---- 工具运行时产物（含本机地址、配对码、录音）----
+tools/手机地址.txt
+tools/配对码.txt
+tools/游标.txt
+tools/识别结果.jsonl
+tools/*.wav
+tools/*.mp4
+
+# ---- 本地过程记录 / 隐私 ----
+*.corrupt
+*.bak
+backup-*/
+.dsh-dev/
+.dsh-meow/
+*.log
+
+# ---- 编辑器 ----
+.vscode/

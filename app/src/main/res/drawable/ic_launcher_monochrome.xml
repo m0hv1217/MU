@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 单色版（Android 13+ 主题图标 / 部分国产系统会用到），系统会自动染色 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.667"
+        android:scaleY="0.667">
+
+        <group
+            android:pivotX="256"
+            android:pivotY="256"
+            android:rotation="90">
+
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M184,90 L328,90 A64,64 0 0 1 392,154 L392,358 A64,64 0 0 1 328,422 L184,422 A64,64 0 0 1 120,358 L120,154 A64,64 0 0 1 184,90 Z"
+                android:strokeColor="#FFFFFF"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round"
+                android:strokeWidth="36" />
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M216,208 L296,208"
+                android:strokeColor="#FFFFFF"
+                android:strokeLineCap="round"
+                android:strokeWidth="34" />
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M216,304 L296,304"
+                android:strokeColor="#FFFFFF"
+                android:strokeLineCap="round"
+                android:strokeWidth="34" />
+        </group>
+    </group>
+</vector>

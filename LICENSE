@@ -1,0 +1,34 @@
+MIT License
+
+Copyright (c) 2026 目-MU contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+注意 / Note
+
+本项目采用 MIT 许可证。但仓库中**不包含**以下内容，它们各自有其许可证，请勿把 MIT 认为适用于它们：
+
+1. 神经网络模型权重（YOLOv8 / InsightFace / 3D-Speaker）。详见 NOTICE.md。
+2. 第三方库（AndroidX、Jetpack Compose、CameraX、ONNX Runtime 等）。详见 NOTICE.md。
+
+The MIT license above applies to this repository's own source code only.
+It does NOT cover the neural-network model weights (not included here) or the
+third-party libraries listed in NOTICE.md, each of which keeps its own license.

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 目-MU 图标前景：取自 mu2.svg 的「目」字笔画（旋转 90°，米白描边）
+     自适应图标画布 108dp，内容缩到约 72dp（安全区），系统裁圆/裁方都不会切到字形 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.667"
+        android:scaleY="0.667">
+
+        <group
+            android:pivotX="256"
+            android:pivotY="256"
+            android:rotation="90">
+
+            <!-- 外框：大圆角矩形 -->
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M184,90 L328,90 A64,64 0 0 1 392,154 L392,358 A64,64 0 0 1 328,422 L184,422 A64,64 0 0 1 120,358 L120,154 A64,64 0 0 1 184,90 Z"
+                android:strokeColor="#F4F1EA"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round"
+                android:strokeWidth="36" />
+
+            <!-- 内部两道"横"（旋转后成竖） -->
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M216,208 L296,208"
+                android:strokeColor="#F4F1EA"
+                android:strokeLineCap="round"
+                android:strokeWidth="34" />
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M216,304 L296,304"
+                android:strokeColor="#F4F1EA"
+                android:strokeLineCap="round"
+                android:strokeWidth="34" />
+        </group>
+    </group>
+</vector>
