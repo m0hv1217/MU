@@ -102,8 +102,8 @@ Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 49,653,221 bytes | `1a7490ca956f675e4b967d63c08238561c77121d13023333e02d6741e1f55bda` |
-| `mu-armv7.apk` | 44,245,121 bytes | `f2c1cdab0187901efef305800012aa3ba7ebe25d4a19a02fa575bdd74f260d97` |
+| `mu-arm64-v8a.apk` | 49,653,221 bytes | `8c870359d43862fe9ead59c509c56f670d85c206e36a905c95c6af5414c6211c` |
+| `mu-armv7.apk` | 44,245,121 bytes | `842639aa2dd045c3b253d0a463415b704a03c0761c21b7e3a53f57d5bb179d9d` |
 
 ```bash
 shasum -a 256 mu-arm64-v8a.apk     # Linux / macOS
