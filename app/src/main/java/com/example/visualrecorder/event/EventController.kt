@@ -48,6 +48,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -662,7 +663,17 @@ class EventController(
     }
 
     private fun formatActivity(marker: ActivityMarker): String {
-        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(marker.timeMs))
+        // 启动时会从 activity.json 恢复"最后一条活动标记"，可能是好几天前的。
+        // 只显示 HH:mm:ss 会让人以为刚刚发生过，所以要跨天必须带上日期。
+        val now = Calendar.getInstance()
+        val then = Calendar.getInstance().apply { timeInMillis = marker.timeMs }
+        val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+        val time = if (sameDay) {
+            SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(marker.timeMs))
+        } else {
+            SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(Date(marker.timeMs))
+        }
         return "$time ${marker.label}"
     }
 

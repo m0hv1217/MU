@@ -573,7 +573,7 @@ private fun StatusPanel(ui: RecorderUiState) {
     val rows = buildList {
         if (ui.statusText.isNotBlank()) add(ui.statusText to Palette.inkSoft)
         if (aiLine.isNotBlank()) add("分析：$aiLine" to Color(0xFF6A1B9A))
-        ui.activityMarkText?.let { add("最近有变化：$it（没触发录像）" to Color(0xFF8D6E63)) }
+        ui.activityMarkText?.let { add("上次有变化：$it（那次没触发录像）" to Color(0xFF8D6E63)) }
         ui.noticeMessage?.let { add(it to Color(0xFF2E7D32)) }
         if (ui.compressionActive > 0) add("正在后台压缩 ${ui.compressionActive} 条…" to Palette.brandDeep)
     }
