@@ -301,9 +301,10 @@ class EventController(
     fun start() {
         backgroundWatchAllowed = true
         if (_ui.value.cameraRestarting) return
+        // 直播中也可以启动值守 / 录制：相机现在会把「实时分析」跟「采样 / 录像」并行绑上，
+        // 不再需要先关直播。设备不支持并行时，CameraController 会自动退回不带分析的组合。
         if (_ui.value.liveActive) {
-            _ui.update { it.copy(noticeMessage = "监控直播中，先关闭直播再采样") }
-            return
+            Log.i(TAG, "直播中启动值守：实时分析与采样用例并行绑定")
         }
         if (currentSettings.captureMode == CaptureMode.AUDIO_ONLY) {
             startAudioOnly()
@@ -805,9 +806,9 @@ class EventController(
     }
 
     fun recordNow() {
+        // 直播中也能直接录：相机已支持分析与录像并行绑定（不支持时自动退回）
         if (_ui.value.liveActive) {
-            _ui.update { it.copy(noticeMessage = "监控直播中，先关闭直播再录像") }
-            return
+            Log.i(TAG, "直播中点即时录像：录像用例与实时分析并行绑定")
         }
         if (_ui.value.cameraRestarting) {
             _ui.update { it.copy(noticeMessage = "相机正在按新分辨率重启，请稍候\u2026") }
@@ -1592,6 +1593,8 @@ class EventController(
      * 然后独占相机绑定 ImageAnalysis；关闭后只释放直播用例，不自动恢复采样。
      */
     fun toggleLive(enabled: Boolean) {
+        // 只开「实时查看」而没点守候时，也要允许熄屏继续：否则锁屏就会被当成"切后台"而停掉
+        backgroundWatchAllowed = enabled
         liveToggleJob?.cancel()
         liveToggleJob = scope.launch {
             cameraTargetChangeMutex.withLock {
@@ -1608,6 +1611,10 @@ class EventController(
             }
         }
     }
+
+    /** 是否处于"熄屏也要继续"的状态（守候 / 直播 / 连续录制都算）。宿主据此决定要不要关掉共享端口。 */
+    fun isBackgroundWatchActive(): Boolean =
+        backgroundWatchAllowed && (running || _ui.value.liveActive || monitorActive)
 
     /** 共享服务通过这个入口取最新 JPEG；未直播或尚未收到帧时返回 null。 */
     fun latestLiveFrame(): ByteArray? = liveSnapshotSource.latestJpeg()
@@ -1650,7 +1657,7 @@ class EventController(
             }
             referenceSignature = null
             liveSnapshotSource.stop()
-            liveSnapshotSource.start(context, lifecycleOwner)
+            liveSnapshotSource.start(context, lifecycleOwner, camera)
             _ui.update {
                 it.copy(
                     liveActive = true,
@@ -1819,15 +1826,20 @@ class EventController(
         if (MonitorState.active) return
         MonitorState.begin(null)
         monitorSegmentSeconds = segmentSeconds
-        recordingDurationOverrideMs = segmentSeconds * 1000L
-        suppressAutoCompression = true   // 先抑制，避免首段录制时误触发逐段压缩
+        // 0 = 不限时：单段一直录，直到用户点停止或空间不足（停止时由 stopMonitor 收尾）
+        val unlimited = segmentSeconds <= com.example.visualrecorder.settings.RecorderSettings.MONITOR_SEGMENT_UNLIMITED
+        recordingDurationOverrideMs = if (unlimited) UNLIMITED_RECORD_MS else segmentSeconds * 1000L
         suppressAutoCompression = true   // 监控期间只录不压，避免与录像抢编码器
         _ui.update {
             it.copy(
                 monitorActive = true,
                 monitorSegments = 0,
-                statusText = "监控录制中（每段 $segmentSeconds 秒）",
-                noticeMessage = "监控模式已开始：按段录制，停止后自动拼接"
+                statusText = if (unlimited) "连续录制中（不限时）" else "监控录制中（每段 $segmentSeconds 秒）",
+                noticeMessage = if (unlimited) {
+                    "连续录制已开始：一直录到点「停止」或空间不足"
+                } else {
+                    "监控模式已开始：按段录制，停止后自动拼接"
+                }
             )
         }
         monitorJob = monitorScope.launch {
@@ -1866,6 +1878,23 @@ class EventController(
                 _ui.update {
                     it.copy(monitorActive = false, statusText = "监控录制结束（没有分段）", noticeMessage = "监控录制没有产生可用文件")
                 }
+                return@launch
+            }
+            if (ids.size == 1) {
+                // 不限时模式只会有一段：它本身就是一整条，不再拼接
+                val only = runCatching { eventStore.load().firstOrNull { it.id == ids.first() } }.getOrNull()
+                val savedName = only?.fileName ?: "录像"
+                _ui.update {
+                    it.copy(
+                        monitorActive = false,
+                        monitorSegments = 0,
+                        statusText = "连续录制已结束",
+                        noticeMessage = "已保存 $savedName"
+                    )
+                }
+                runCatching { Notifier.notifyEvent(context, "连续录制结束", "已保存 $savedName") }
+                MonitorState.finish()
+                Log.i(TAG, "monitor loop ended: single segment, skip concat, file=$savedName")
                 return@launch
             }
             _ui.update { it.copy(statusText = "正在拼接 ${ids.size} 段…") }
@@ -2045,6 +2074,9 @@ class EventController(
         Log.i(TAG, "stopMonitor called, active=${MonitorState.active}, ids=${MonitorState.ids.size}")
         MonitorState.requestStop()
         monitorSession?.requestStop()
+        // 不限时模式只有一段长录：必须显式结束当前录制，否则要等它录满（12 小时）才返回
+        runCatching { camera.stopActiveRecording() }
+            .onFailure { Log.w(TAG, "停止当前录制失败（可能本来就没在录）", it) }
     }
 
     /** 批量删除：文件、索引、缩略图一起删；删完刷新列表并给一条汇总提示。 */
@@ -2139,6 +2171,8 @@ class EventController(
     private data class ImportedVideo(val uri: Uri, val durationMs: Long, val sizeBytes: Long)
 
     private companion object {
+        /** 「不限时」连续录制用的单段时长上限：12 小时，实际由用户点停止或空间不足结束。 */
+        const val UNLIMITED_RECORD_MS = 12 * 60 * 60 * 1000L
         /** 低于这个响度（dBFS）就认为"没人说话"，跳过声纹。 */
         private const val MIN_SPEAKER_LOUDNESS_DB = -42.0
     /** 短于这么多秒就不算声纹：0.5→1.0 是因为实测 0.7 秒的尾段会被误判成"陌生人"。 */

@@ -52,6 +52,10 @@ class LiveSnapshotSource {
     @Volatile
     private var running: Boolean = false
 
+    /** 非空表示这一路分析用例搭在 CameraController 的相机上（可边看边录），解绑要交给它。 */
+    @Volatile
+    private var boundCamera: CameraController? = null
+
     private val ownsGlobalSlot = AtomicBoolean(false)
 
     // ---- 每帧复用的缓冲（原来每帧都新分配一份 NV21 + OutputStream）----
@@ -91,7 +95,7 @@ class LiveSnapshotSource {
      * 绑定后置摄像头的 ImageAnalysis，只保留最新一帧。
      * 同一进程内同一时刻只允许一个 LiveSnapshotSource 占用相机。
      */
-    suspend fun start(context: Context, lifecycleOwner: LifecycleOwner) {
+    suspend fun start(context: Context, lifecycleOwner: LifecycleOwner, camera: CameraController? = null) {
         check(ownsGlobalSlot.compareAndSet(false, true)) { "监控直播已经在运行" }
         try {
             withContext(Dispatchers.Main.immediate) {
@@ -167,13 +171,22 @@ class LiveSnapshotSource {
                 latestFrameAtMs = 0L
                 imageAnalysis.setAnalyzer(executor, analyzer)
                 try {
-                    // CameraController 在前面已经 release；这里再兜底解绑一次，保证只绑实时分析用例。
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        imageAnalysis
-                    )
+                    if (camera != null) {
+                        // 交给 CameraController 与 Preview/ImageCapture/VideoCapture 一起并行绑定：
+                        // 这样「边看实时画面边连续录制」才成立；它内部失败会退回不带分析的组合。
+                        val result = camera.attachLiveAnalysis(imageAnalysis)
+                        val failure = result.exceptionOrNull()
+                        if (failure != null) throw failure
+                        boundCamera = camera
+                    } else {
+                        // CameraController 在前面已经 release；这里再兜底解绑一次，保证只绑实时分析用例。
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            imageAnalysis
+                        )
+                    }
                 } catch (t: Throwable) {
                     runCatching { imageAnalysis.clearAnalyzer() }
                     runCatching { cameraProvider.unbind(imageAnalysis) }
@@ -214,10 +227,17 @@ class LiveSnapshotSource {
         provider = null
         val currentExecutor = analyzerExecutor
         analyzerExecutor = null
+        val currentBoundCamera = boundCamera
+        boundCamera = null
 
         currentAnalysis?.let { useCase ->
             runCatching { useCase.clearAnalyzer() }
-            runCatching { currentProvider?.unbind(useCase) }
+            if (currentBoundCamera != null) {
+                // 用例是和 CameraController 一起绑的，交给它下次重新绑定时自然摘掉
+                runCatching { currentBoundCamera.detachLiveAnalysis() }
+            } else {
+                runCatching { currentProvider?.unbind(useCase) }
+            }
         }
         currentExecutor?.shutdownNow()
     }

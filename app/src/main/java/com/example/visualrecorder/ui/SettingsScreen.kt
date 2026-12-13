@@ -48,7 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.layout.heightIn
 
 private val STORAGE_LIMIT_OPTIONS_MB = listOf(64, 128, 256, 512, 1024, 2048, 4096, 0)
-private val MONITOR_SEGMENT_OPTIONS_SEC = listOf(15, 30, 60, 120, 300)
+private val MONITOR_SEGMENT_OPTIONS_SEC = listOf(0, 15, 30, 60, 120, 300)   // 0 = 不限时
 
 @Composable
 fun SettingsScreen(
@@ -57,6 +57,7 @@ fun SettingsScreen(
     onRecordDurationChange: (Int) -> Unit,
     onThresholdChange: (Int) -> Unit,
     onKeepScreenOnChange: (Boolean) -> Unit,
+    onRequestBatteryExemption: () -> Unit = {},
     onRecordAudioChange: (Boolean) -> Unit = {},
     onCaptureModeChange: (com.example.visualrecorder.settings.CaptureMode) -> Unit = {},
     onAiEnabledChange: (Boolean) -> Unit = {},
@@ -255,8 +256,8 @@ fun SettingsScreen(
 
         SettingsCard(
             title = "监控每段时长",
-            valueText = "${ui.monitorSegmentSec} 秒/段",
-            description = "监控录制按这个长度切段；段越多合并越慢，段越少中断风险越集中。"
+            valueText = if (ui.monitorSegmentSec <= 0) "不限时（一直录）" else "${ui.monitorSegmentSec} 秒/段",
+            description = "按这个长度切段，段越多合并越慢。选「不限」就只录一个文件：一直录到点「停止」或空间不足为止（建议先允许后台运行）。"
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -272,7 +273,7 @@ fun SettingsScreen(
                                 if (selected) Color(0xFFB2DFDB) else Color.Transparent,
                                 RoundedCornerShape(8.dp)
                             )
-                    ) { Text("$sec 秒", fontSize = 12.sp) }
+                    ) { Text(if (sec <= 0) "不限" else "$sec", fontSize = 12.sp) }
                 }
             }
         }
@@ -344,6 +345,42 @@ fun SettingsScreen(
                     )
                 }
                 Switch(checked = ui.keepScreenOn, onCheckedChange = onKeepScreenOnChange)
+        }
+
+        // ---- 后台保活：熄屏后要能继续值守，必须让系统别把本应用当"省电对象"杀掉 ----
+        val batteryCtx = androidx.compose.ui.platform.LocalContext.current
+        val checkExempt: () -> Boolean = {
+            runCatching {
+                (batteryCtx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
+                    .isIgnoringBatteryOptimizations(batteryCtx.packageName)
+            }.getOrDefault(false)
+        }
+        val exemptState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(checkExempt()) }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            while (true) {
+                exemptState.value = checkExempt()
+                kotlinx.coroutines.delay(2000)
+            }
+        }
+        val batteryExempt = exemptState.value
+        SettingsCard(
+            title = "后台保活",
+            valueText = if (batteryExempt) "已允许" else "未允许 · 熄屏可能被停",
+            description = "熄屏后要继续值守，就得让系统别拿省电规则停掉本应用。未允许时常见表现：一熄屏就不采样、通知消失、回来发现什么都没录。"
+        ) {
+            Text(
+                if (batteryExempt) "✓ 已不受电池限制" else "点这里去允许",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (batteryExempt) Color(0xFF2E7D32) else Color(0xFFEF6C00),
+                modifier = Modifier
+                    .background(
+                        if (batteryExempt) Color(0xFFE8F5E9) else Color(0xFFFFF3E0),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clickable(enabled = !batteryExempt) { onRequestBatteryExemption() }
+            )
         }
 
         SettingsCard(

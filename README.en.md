@@ -28,7 +28,10 @@ It also works as a standalone, offline "record only when something changes" came
 | **Vision / Both / Audio-only** | Vision only, audio+video, or microphone only (camera stays off) |
 
 - Six quality tiers: native 4K / 1080p / 720p / 480p plus post-record transcode to 360p / 240p
-- Storage cap with automatic eviction of the oldest clips; low-space guard; keeps working while screen is off (foreground service)
+- Storage cap with automatic eviction of the oldest clips; low-space guard
+- **Keeps recording with the screen off**: foreground service + wake lock + battery-optimization exemption
+- **Continuous recording can be set to "no limit"**: one segment up to 12 hours, stops instantly on tap
+- **Live view and recording run side by side** instead of kicking each other out
 
 ### On-device analysis (fully offline)
 

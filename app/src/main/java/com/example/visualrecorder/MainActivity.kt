@@ -138,7 +138,9 @@ class MainActivity : ComponentActivity() {
                     val active = liveActive || monitorActive ||
                         state == RecorderState.SAMPLING ||
                         state == RecorderState.COMPARING ||
-                        state == RecorderState.RECORDING
+                        state == RecorderState.RECORDING ||
+                        // 值守中就一直保活：否则采样间隙状态抖动会让服务被停掉、唤醒锁跟着丢
+                        controller.isBackgroundWatchActive()
                     if (active) {
                         KeepAliveService.start(
                             this@MainActivity,
@@ -219,6 +221,20 @@ class MainActivity : ComponentActivity() {
                     onKeepScreenOnChange = { enabled ->
                         lifecycleScope.launch { appSettings.setKeepScreenOn(enabled) }
                     },
+                    onRequestBatteryExemption = {
+                        // 优先弹"允许忽略电池优化"的系统页；若系统不认（部分机型），退回应用详情页
+                        val pkg = packageName
+                        val direct = android.content.Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:$pkg")
+                        )
+                        val fallback = android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:$pkg")
+                        )
+                        runCatching { startActivity(direct) }
+                            .onFailure { runCatching { startActivity(fallback) } }
+                    },
                     onVideoTargetChange = { width, height ->
                         controller.setVideoTarget(width, height)
                     },
@@ -284,10 +300,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        shareServer.liveFrameProvider = null
+        // 值守/直播/连续录制期间锁屏或切后台，不能把共享端口关掉，
+        // 否则电脑那头会以为"程序停了"（其实手机还在采）。
+        val keepWatching = controller.isBackgroundWatchActive()
         controller.onHostStopped()
-        // 共享只在当前前台页面开放；切后台立即释放监听端口。
-        stopShareServer()
+        if (!keepWatching) {
+            shareServer.liveFrameProvider = null
+            // 共享只在当前前台页面开放；真正停工后立即释放监听端口。
+            stopShareServer()
+        }
     }
 
     private fun startShareServer() {

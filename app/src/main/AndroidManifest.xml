@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- 熄屏后 CPU 继续工作：值守/录像期间持 PARTIAL_WAKE_LOCK，否则一熄屏采样就停 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 让用户一键把本应用加进"不受电池限制"，否则三星等机型省电时会直接杀掉 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature
         android:name="android.hardware.camera.any"

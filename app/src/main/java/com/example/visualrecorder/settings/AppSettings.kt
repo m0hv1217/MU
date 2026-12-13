@@ -51,6 +51,14 @@ data class RecorderSettings(
         const val MIN_MONITOR_SEGMENT = 15
         const val MAX_MONITOR_SEGMENT = 600
         const val DEFAULT_MONITOR_SEGMENT = 60
+
+        /** 0 = 不限时：连续录制只录一段，一直录到用户点停止或空间不足。 */
+        const val MONITOR_SEGMENT_UNLIMITED = 0
+
+        /** 允许 0（不限时）；其余值夹在 15–600 秒之间，避免存进脏数据。 */
+        fun normalizeMonitorSegment(sec: Int): Int =
+            if (sec <= MONITOR_SEGMENT_UNLIMITED) MONITOR_SEGMENT_UNLIMITED
+            else sec.coerceIn(MIN_MONITOR_SEGMENT, MAX_MONITOR_SEGMENT)
         const val DEFAULT_AI_ENABLED = true
         const val DEFAULT_FACE_RECOGNITION = true
         const val DEFAULT_SPEAKER_RECOGNITION = true
@@ -119,8 +127,9 @@ class AppSettings(private val context: Context) {
             faceRecognition = prefs[Keys.FACE_RECOGNITION] ?: RecorderSettings.DEFAULT_FACE_RECOGNITION,
             speakerRecognition = prefs[Keys.SPEAKER_RECOGNITION] ?: RecorderSettings.DEFAULT_SPEAKER_RECOGNITION,
             pushUrl = prefs[Keys.PUSH_URL] ?: "",
-            monitorSegmentSec = (prefs[Keys.MONITOR_SEGMENT_SEC] ?: RecorderSettings.DEFAULT_MONITOR_SEGMENT)
-                .coerceIn(RecorderSettings.MIN_MONITOR_SEGMENT, RecorderSettings.MAX_MONITOR_SEGMENT)
+            monitorSegmentSec = RecorderSettings.normalizeMonitorSegment(
+                prefs[Keys.MONITOR_SEGMENT_SEC] ?: RecorderSettings.DEFAULT_MONITOR_SEGMENT
+            )
         )
     }
 
@@ -197,7 +206,7 @@ class AppSettings(private val context: Context) {
 
     suspend fun setMonitorSegmentSec(sec: Int) {
         context.settingsDataStore.edit {
-            it[Keys.MONITOR_SEGMENT_SEC] = sec.coerceIn(RecorderSettings.MIN_MONITOR_SEGMENT, RecorderSettings.MAX_MONITOR_SEGMENT)
+            it[Keys.MONITOR_SEGMENT_SEC] = RecorderSettings.normalizeMonitorSegment(sec)
         }
     }
 

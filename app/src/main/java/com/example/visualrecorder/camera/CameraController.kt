@@ -13,6 +13,7 @@ import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
@@ -71,6 +72,13 @@ class CameraController(
     private var videoTargetWidth = 0
     private var videoTargetHeight = 0
     private var resolvedImageTarget: Size? = null
+
+    /**
+     * 实时画面分析用例（由 LiveSnapshotSource 提供）。
+     * 非空时，下面所有 bind 都会把它一起绑上 —— 这样「边看实时画面边录制」才成立；
+     * 设备不支持并行时，绑定会失败并退回原来的组合（见 bindAllOrSamplingFallback）。
+     */
+    private var liveAnalysis: ImageAnalysis? = null
 
     /** 当前 Recorder 实际使用的分辨率，供事件索引做按档位体积估算。 */
     @Volatile
@@ -243,24 +251,71 @@ class CameraController(
         val capture = imageCapture ?: error("ImageCapture 未创建")
         val video = videoCapture ?: error("VideoCapture 未创建")
         previewUseCase.setSurfaceProvider(previewView?.surfaceProvider)
+        val withAnalysis = liveAnalysis != null
         p.unbindAll()
         try {
             p.bindToLifecycle(
                 lifecycleOwner,
                 CameraSelector.DEFAULT_BACK_CAMERA,
-                previewUseCase,
-                capture,
-                video
+                *useCasesWith(previewUseCase, capture, video)
             )
             boundUseCases = BoundUseCases.ALL
             true
         } catch (t: Throwable) {
             Log.w(TAG, "三路用例并行绑定失败，退回采样用例", t)
             p.unbindAll()
-            p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, capture)
+            boundUseCases = BoundUseCases.NONE
+            if (withAnalysis) {
+                // 分析用例就是"边看边录"的那一路，单独退它一次再绑，别连累采样与录制
+                Log.w(TAG, "带实时分析用例绑定失败，先退回不带分析用例的组合")
+                liveAnalysis = null
+            }
+            p.bindToLifecycle(
+                lifecycleOwner,
+                CameraSelector.DEFAULT_BACK_CAMERA,
+                *useCasesWith(previewUseCase, capture)
+            )
             boundUseCases = BoundUseCases.SAMPLING
             false
         }
+    }
+
+    /** 按当前配置收集要绑的用例；分析用例排最后，方便出问题时优先放弃它。 */
+    private fun useCasesWith(
+        previewUseCase: Preview?,
+        capture: ImageCapture? = null,
+        video: VideoCapture<Recorder>? = null
+    ): Array<UseCase> {
+        val list = ArrayList<UseCase>(4)
+        previewUseCase?.let { list.add(it) }
+        capture?.let { list.add(it) }
+        video?.let { list.add(it) }
+        liveAnalysis?.let { list.add(it) }
+        return list.toTypedArray()
+    }
+
+    /**
+     * 绑定实时画面分析用例（与现有用例并行）。
+     * 相机还没起来时只是记下来，等 ensureStarted() 一起绑。
+     */
+    suspend fun attachLiveAnalysis(analysis: ImageAnalysis): Result<Unit> = withContext(Dispatchers.Main) {
+        liveAnalysis = analysis
+        if (!initialized) return@withContext ensureStarted()
+        try {
+            val p = provider ?: error("相机未初始化")
+            p.unbindAll()
+            boundUseCases = BoundUseCases.NONE
+            if (PrerollSettings.isEnabled()) bindAllOrSamplingFallback() else ensureSamplingBinding()
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Log.e(TAG, "绑定实时分析用例失败", t)
+            Result.failure(t)
+        }
+    }
+
+    /** 实时画面关闭时调用：之后重新绑定不再带分析用例。 */
+    fun detachLiveAnalysis() {
+        liveAnalysis = null
     }
 
     private suspend fun ensureSamplingBinding() = withContext(Dispatchers.Main) {
@@ -270,7 +325,7 @@ class CameraController(
         val capture = imageCapture ?: error("ImageCapture 未创建")
         previewUseCase.setSurfaceProvider(previewView?.surfaceProvider)
         p.unbindAll()
-        p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, capture)
+        p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, *useCasesWith(previewUseCase, capture))
         boundUseCases = BoundUseCases.SAMPLING
     }
 
@@ -283,7 +338,7 @@ class CameraController(
         val video = videoCapture ?: error("VideoCapture 未创建")
         previewUseCase.setSurfaceProvider(previewView?.surfaceProvider)
         p.unbindAll()
-        p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, video)
+        p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, *useCasesWith(previewUseCase, video = video))
         boundUseCases = BoundUseCases.RECORDING
         true
     }
