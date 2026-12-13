@@ -81,14 +81,20 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
 Outputs are **debug-signed**; replace with your own release keystore before publishing.
 
+## What's new in v2.1 (2026-12-13)
+
+- **Keeps working with the screen off** - sampling and recording continue while the display is dark
+- **No-limit continuous recording** - one segment up to 12 hours, stops instantly on tap
+- **Live view and recording at the same time** - no longer kick each other out
+- **Redesigned home screen** - pick one of two capture modes (record everything / record on change), live streaming as a separate switch
 ## Prebuilt APKs
 
 [`releases/`](releases) contains two splits that real phones need:
 
 | File | For | Size |
 |---|---|---|
-| `mu-arm64-v8a.apk` | modern phones | 47.9 MB |
-| `mu-armv7.apk` | older 32-bit ARM phones | 42.7 MB |
+| `mu-arm64-v8a.apk` | modern phones | 47.4 MB |
+| `mu-armv7.apk` | older 32-bit ARM phones | 42.2 MB |
 
 Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-file limit) are not shipped — run `./gradlew :app:assembleDebug` yourself.
 
@@ -96,8 +102,8 @@ Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 50,210,377 bytes | `39b3d0d467fb5a744befd74fb14dcf27d02117677620269940409cf95f6301fd` |
-| `mu-armv7.apk` | 44,802,277 bytes | `45da445a4e59b03384c2a663bc2f698b941eeb056f6dd0cf9ddca4d837e1d1c6` |
+| `mu-arm64-v8a.apk` | 49,653,221 bytes | `1a7490ca956f675e4b967d63c08238561c77121d13023333e02d6741e1f55bda` |
+| `mu-armv7.apk` | 44,245,121 bytes | `f2c1cdab0187901efef305800012aa3ba7ebe25d4a19a02fa575bdd74f260d97` |
 
 ```bash
 shasum -a 256 mu-arm64-v8a.apk     # Linux / macOS

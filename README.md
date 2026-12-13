@@ -104,14 +104,20 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 > 都是 **debug 签名**，自己装用没问题；要发布请换成你自己的 release keystore。
 
+## v2.1 更新（2026-12-13）
+
+- **熄屏保活**：屏幕黑了采样和录像都不停（前台服务 + 唤醒锁 + 电池优化豁免）
+- **不限时录制**：连续录制可选「不限」，单段最长 12 小时，点停止立即收尾
+- **边播边录**：实时画面与录制同时进行，不再互相踢掉
+- **首页重做**：采集模式二选一（全程录 / 变化才录），实时直播独立开关，分组更清楚
 ## 预构建安装包
 
 [`releases/`](releases) 里放了两个真机用得上的分包：
 
 | 文件 | 适用 | 大小 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 主流手机（2017 年后的基本都是） | 47.9 MB |
-| `mu-armv7.apk` | 老手机（32 位 ARM） | 42.7 MB |
+| `mu-arm64-v8a.apk` | 主流手机（2017 年后的基本都是） | 47.4 MB |
+| `mu-armv7.apk` | 老手机（32 位 ARM） | 42.2 MB |
 
 模拟器用的 x86 / x86_64 包，以及超过 GitHub 单文件 100 MB 限制的通用版，请自行用 `./gradlew :app:assembleDebug` 构建。
 
@@ -119,8 +125,8 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 50,210,377 字节 | `39b3d0d467fb5a744befd74fb14dcf27d02117677620269940409cf95f6301fd` |
-| `mu-armv7.apk` | 44,802,277 字节 | `45da445a4e59b03384c2a663bc2f698b941eeb056f6dd0cf9ddca4d837e1d1c6` |
+| `mu-arm64-v8a.apk` | 49,653,221 字节 | `1a7490ca956f675e4b967d63c08238561c77121d13023333e02d6741e1f55bda` |
+| `mu-armv7.apk` | 44,245,121 字节 | `f2c1cdab0187901efef305800012aa3ba7ebe25d4a19a02fa575bdd74f260d97` |
 
 校验命令：
 
