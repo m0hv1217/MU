@@ -81,6 +81,14 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
 Outputs are **debug-signed**; replace with your own release keystore before publishing.
 
+## What's new in v2.2 (2026-12-16)
+
+- **Always-on sharing** - the share server stays up when you leave the page, go home, or lock the screen; turn the switch off to stop
+- **Remembered pairing** - paired devices keep their tokens across share restarts and app restarts (`files/share_paired.json`); "Clear pairings" revokes all of them
+- **Hot-reload whitelist** - replacing the face/voice whitelist files takes effect without restarting the app
+- **Structured results** - `/api/v1/ai`, `/api/v1/ai/recent` and local events now include `faceScore` (0-1, `null` when no face); counts and names come from structured state instead of parsing Chinese labels
+- **Status push & retry** - sharing state is POSTed to `<push_url>/status` (on/off, re-sent every 30 s while on); result pushes to `/ai` retry up to 3 times (1 s, 2 s)
+
 ## What's new in v2.1 (2026-12-13)
 
 - **Keeps working with the screen off** - sampling and recording continue while the display is dark
@@ -89,12 +97,12 @@ Outputs are **debug-signed**; replace with your own release keystore before publ
 - **Redesigned home screen** - pick one of two capture modes (record everything / record on change), live streaming as a separate switch
 ## Prebuilt APKs
 
-[`releases/`](releases) contains two splits that real phones need:
+**Get them from the [Releases](https://github.com/m0hv1217/MU/releases) page** (binaries are no longer duplicated in the repo):
 
 | File | For | Size |
 |---|---|---|
-| `mu-arm64-v8a.apk` | modern phones | 47.4 MB |
-| `mu-armv7.apk` | older 32-bit ARM phones | 42.2 MB |
+| `mu-arm64-v8a.apk` | modern phones | 48.1 MB |
+| `mu-armv7.apk` | older 32-bit ARM phones | 42.9 MB |
 
 Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-file limit) are not shipped — run `./gradlew :app:assembleDebug` yourself.
 
@@ -102,8 +110,8 @@ Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 49,653,221 bytes | `8c870359d43862fe9ead59c509c56f670d85c206e36a905c95c6af5414c6211c` |
-| `mu-armv7.apk` | 44,245,121 bytes | `842639aa2dd045c3b253d0a463415b704a03c0761c21b7e3a53f57d5bb179d9d` |
+| `mu-arm64-v8a.apk` | 50,411,757 bytes | `c958df467ac210a9336a890ac50a1ecdb8373c89709532844224566eaf7c1883` |
+| `mu-armv7.apk` | 45,003,657 bytes | `0fb579c7bbe3316ba5dcd0a8c6d879b0d222879150c5953d9140e737c99aefa5` |
 
 ```bash
 shasum -a 256 mu-arm64-v8a.apk     # Linux / macOS

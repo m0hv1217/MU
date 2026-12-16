@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import android.os.Build
 import com.example.visualrecorder.service.KeepAliveService
 import com.example.visualrecorder.event.RecorderState
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -77,8 +78,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        storage = StorageManager(this)
-        eventStore = EventStore(this)
+        val app = application as MuApplication
+        storage = app.storage
+        eventStore = app.eventStore
         appSettings = AppSettings(this)
         // 相机绑到"应用级生命周期主人"而不是 Activity：
         // 这样锁屏/切后台时 Activity 停了，相机与采样仍然活着（配合前台服务保活）。
@@ -93,23 +95,23 @@ class MainActivity : ComponentActivity() {
             storage = storage,
             camera = cameraController
         )
-        shareServer = ShareServer(this, eventStore, storage)
+        shareServer = app.shareServer
         // 共享页右侧「模型推理结果」面板读这里：把当前 UI 状态翻成一段 JSON
         shareServer.aiStatusProvider = {
             val ui = controller.ui.value
-            val summary = ui.aiSummary.orEmpty()
             val timeText = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
                 .format(java.util.Date(System.currentTimeMillis()))
-            val people = Regex("人 (\\d+) 个").find(summary)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: if (summary.contains("画面无人")) 0 else null
-            val faces = Regex("脸 (\\d+) 张").find(summary)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: if (summary.contains("画面无人脸")) 0 else null
+            val scoreText = ui.aiFaceScore
+                ?.takeIf { it.isFinite() }
+                ?.toString()
+                ?: "null"
             buildString(240) {
                 append('{')
                 append("\"summary\":\"").append(jsonEsc(ui.aiSummary)).append("\",")
-                append("\"personCount\":").append(people ?: "null").append(',')
-                append("\"faceCount\":").append(faces ?: "null").append(',')
-                append("\"faceName\":\"").append(jsonEsc(extractTagged(summary, "认识："))).append("\",")
+                append("\"personCount\":").append(ui.aiPersonCount ?: "null").append(',')
+                append("\"faceCount\":").append(ui.aiFaceCount ?: "null").append(',')
+                append("\"faceName\":\"").append(jsonEsc(ui.aiFaceName ?: "")).append("\",")
+                append("\"faceScore\":").append(scoreText).append(",")
                 append("\"speakerName\":\"").append(jsonEsc(ui.lastSpeaker ?: "")).append("\",")
                 append("\"captureMode\":\"").append(
                     when (ui.captureMode) {
@@ -125,32 +127,46 @@ class MainActivity : ComponentActivity() {
         }
         shareClient = ShareClient(this, storage, eventStore)
 
-        // 值守时拉起前台服务保活（锁屏/切后台继续采样）；空闲时关掉，省电。
+        // 值守/共享时拉起前台服务保活（锁屏/切后台继续采样与共享）；空闲时关掉，省电。
         lifecycleScope.launch {
-            controller.ui
-                .map { listOf(it.state, it.liveActive, it.sampleIntervalSec, it.monitorActive) }
+            combine(controller.ui, shareUi) { stateUi, share -> stateUi to share }
+                .map { (stateUi, share) ->
+                    listOf(
+                        stateUi.state,
+                        stateUi.liveActive,
+                        stateUi.sampleIntervalSec,
+                        stateUi.monitorActive,
+                        share.enabled,
+                        // 值守中就一直保活：否则采样间隙状态抖动会让服务被停掉、唤醒锁跟着丢
+                        controller.isBackgroundWatchActive()
+                    )
+                }
                 .distinctUntilChanged()
                 .collect { values ->
                     val state = values[0] as RecorderState
                     val liveActive = values[1] as Boolean
                     val intervalSec = values[2] as Int
                     val monitorActive = values[3] as Boolean
+                    val shareEnabled = values[4] as Boolean
+                    val watchActive = values[5] as Boolean
                     val active = liveActive || monitorActive ||
                         state == RecorderState.SAMPLING ||
                         state == RecorderState.COMPARING ||
                         state == RecorderState.RECORDING ||
-                        // 值守中就一直保活：否则采样间隙状态抖动会让服务被停掉、唤醒锁跟着丢
-                        controller.isBackgroundWatchActive()
-                    if (active) {
+                        watchActive || shareEnabled
+                    if (active && hasCameraPermission()) {
                         KeepAliveService.start(
                             this@MainActivity,
                             when {
-                                liveActive -> "监控直播中"
+                                liveActive -> if (shareEnabled) "监控直播中 · 互联中" else "监控直播中"
                                 monitorActive -> "监控录制中"
-                                else -> "采样中 · 每 $intervalSec 秒"
+                                state == RecorderState.SAMPLING -> "采样中 · 每 $intervalSec 秒"
+                                shareEnabled -> "互联中 · 电脑可访问"
+                                else -> "值守中"
                             }
                         )
                     } else {
+                        // 没有相机权限时只共享不拉起前台服务（共享仍可用，只是不保活）
                         KeepAliveService.stop(this@MainActivity)
                     }
                 }
@@ -281,14 +297,33 @@ class MainActivity : ComponentActivity() {
                     onDownloadRemoteShare = { address, code, remote ->
                         downloadRemoteEvent(address, code, remote)
                     },
-                    onClearShareWhitelist = { clearShareWhitelist() },
-                    onCloseShare = {
-                        // 监控直播期间必须留着端口，否则电脑看不到画面；
-                        // 其它情况仍按原规则"离开共享页即释放端口、作废全部 token"。
-                        if (!controller.ui.value.liveActive) stopShareServer()
+                    onClearShareWhitelist = { clearShareWhitelist() }
+                )
+            }
+        }
+
+        // Activity 被系统回收/重建后，把进程级共享服务的状态恢复到界面上
+        shareServer.currentInfo?.let { info ->
+            shareUi.update {
+                it.copy(
+                    enabled = true,
+                    starting = false,
+                    address = info.address,
+                    pairingCode = info.pairingCode,
+                    capabilitySummary = if (info.cameraResolutionCount > 0) {
+                        "可录制 ${info.cameraResolutionCount} 档分辨率"
+                    } else {
+                        null
+                    },
+                    whitelistCount = shareServer.pairedDeviceCount(),
+                    serverError = if (info.address == null) {
+                        "已启动共享，但没有读到 Wi-Fi / 热点 IPv4 地址。请连接局域网后关闭再重新开启。"
+                    } else {
+                        null
                     }
                 )
             }
+            startWhitelistPolling()
         }
     }
 
@@ -300,15 +335,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // 值守/直播/连续录制期间锁屏或切后台，不能把共享端口关掉，
-        // 否则电脑那头会以为"程序停了"（其实手机还在采）。
+        // 共享是进程级常驻服务：切页/回桌面/锁屏都不释放端口，只有用户关掉开关才停。
         val keepWatching = controller.isBackgroundWatchActive()
         controller.onHostStopped()
         if (!keepWatching) {
             shareServer.liveFrameProvider = null
-            // 共享只在当前前台页面开放；真正停工后立即释放监听端口。
-            stopShareServer()
         }
+    }
+
+    override fun onDestroy() {
+        // 避免常驻共享持有已销毁的 Activity；/api/v1/ai 会退回含 faceScore 键的空状态 JSON
+        if (::shareServer.isInitialized) {
+            shareServer.aiStatusProvider = null
+        }
+        super.onDestroy()
     }
 
     private fun startShareServer() {

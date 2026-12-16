@@ -94,7 +94,14 @@ class Handler(BaseHTTPRequestHandler):
             print("收到一段读不懂的内容：%s: %s" % (type(error).__name__, error))
             self._reply(400, {"ok": False})
             return
-        if self.path.startswith("/ai"):
+        if self.path.startswith("/status"):
+            if item.get("share"):
+                print("  [状态] 共享开启 · 端口 %s · 配对码 %s · %s（%s）" % (
+                    item.get("port"), item.get("code"), item.get("name"), item.get("id")))
+            else:
+                print("  [状态] 共享关闭")
+            self._reply(200, {"ok": True})
+        elif self.path.startswith("/ai"):
             print("  " + describe(item))
             try:
                 with open(OUT_PATH, "a", encoding="utf-8") as sink:

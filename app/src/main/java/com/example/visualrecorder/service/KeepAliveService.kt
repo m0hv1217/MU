@@ -21,15 +21,25 @@ import com.example.visualrecorder.notify.Notifier
 class KeepAliveService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var foregroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
         Notifier.ensureChannels(this)
-        startForeground(NOTIFICATION_ID, buildNotification("值守中"))
+        val started = runCatching { startForeground(NOTIFICATION_ID, buildNotification("值守中")) }
+        if (started.isFailure) {
+            // targetSdk 35 下缺 camera/microphone 权限时 startForeground 可能抛 SecurityException；
+            // 捕获后主动退出，避免整个 App 崩掉（共享功能本身不依赖这个服务）。
+            Log.w(TAG, "前台服务启动失败，退出保活", started.exceptionOrNull())
+            stopSelf()
+            return
+        }
+        foregroundStarted = true
         acquireWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!foregroundStarted) return START_NOT_STICKY
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "值守中"
         // 每次启动都刷新一下通知内容，避免停在旧文字上；顺带确认唤醒锁还在
         getSystemService(android.app.NotificationManager::class.java)

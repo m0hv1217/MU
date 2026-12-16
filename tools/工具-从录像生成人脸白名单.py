@@ -9,8 +9,10 @@ import numpy as np
 import cv2
 import onnxruntime as ort
 
-DET = r"E:\Dedicated folder for programming exercises\venv\snn_env\project\Assistant\CV\models\cheetah_s\det_500m.onnx"
-REC = r"E:\Dedicated folder for programming exercises\venv\snn_env\project\Assistant\CV\models\cheetah_s\w600k_mbf.onnx"
+# assistant 工程目录（放模型的地方）：用环境变量 ASSISTANT_HOME 指定
+ASSISTANT = os.environ.get("ASSISTANT_HOME", r"<assistant工程目录>")
+DET = os.path.join(ASSISTANT, "CV", "models", "cheetah_s", "det_500m.onnx")
+REC = os.path.join(ASSISTANT, "CV", "models", "cheetah_s", "w600k_mbf.onnx")
 OUT = r"<工程目录>/.dsh-dev\models\face_whitelist_live.json"
 
 det = ort.InferenceSession(DET, providers=["CPUExecutionProvider"])

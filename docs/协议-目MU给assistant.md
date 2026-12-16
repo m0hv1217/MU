@@ -1,13 +1,13 @@
 # 协议：目-MU → 家庭助手（assistant）· 只读识别结果
 
-版本：v1（2026-12-11）
+版本：v1（2026-12-11，2026-12-16 增补 v2.2：faceScore、/status、token 持久语义）
 目的：**assistant 开着的时候，可以直接读目-MU 手机算出来的识别结果，省掉一份 CV 计算。**
 约束：只读、局域网、手机侧开关说了算（关掉共享立刻失效）；**不改 assistant 现有任何代码**，它只要"多读一个来源"。
 
 ## 一、手机上要做什么
 
 1. 打开 App →「互联」→ 打开共享开关
-2. 页面显示 `http://<手机IP>:8899` 和一个 **6 位配对码**（每次开共享都会变）
+2. 页面显示 `http://<手机IP>:端口`（默认 8899，被占用时自动往后找空闲端口）和一个 **6 位配对码**（每次开共享随机生成；v2.2 起共享常驻，切页/回桌面/锁屏都不会断）
 3. 手机开着「守候」或「连续录制/只听」，识别结果才会持续产生
 
 ## 二、assistant 要读的三个接口
@@ -17,8 +17,33 @@
 | 接口 | 用途 | 返回要点 |
 |---|---|---|
 | `GET /api/v1/hello` | 这台手机现在能提供什么 | `caps.ai.provides`：`video/audio/personCount/faceCount/faceName/speakerPrint/speakerName`；`models`、`whitelist`、`events` |
-| `GET /api/v1/ai?code=` | **当前这一刻**的结论（适合实时叠加显示） | `summary`、`personCount`、`faceCount`、`faceName`、`speakerName`、`captureMode`、`aiEnabled`、`updatedAt` |
+| `GET /api/v1/ai?code=` | **当前这一刻**的结论（适合实时叠加显示） | `summary`、`personCount`、`faceCount`、`faceName`、`faceScore`、`speakerName`、`captureMode`、`aiEnabled`、`updatedAt`；`faceScore` 键一定存在（无人脸/未匹配为 `null`，认出人时为 0~1 数字） |
 | `GET /api/v1/ai/recent?code=&since=N` | **增量**取走每条录制/录音的识别结论 | `latest`（新游标）、`count`、`items[]`（见下） |
+
+### token 持久语义（v2.2）
+
+- 用配对码 `POST /api/v1/pair` 换到的 token 会持久化在手机 `files/share_paired.json`，**关闭共享再开启、或杀进程重启 App 后旧 token 仍然有效**（`GET /api/v1/ai?token=<旧token>` 仍返回 200）。
+- 在 App 点「清空配对」后，所有旧 token 立即作废（返回 401/403）。
+- 配对码仍**每次开启共享随机生成**；只有 token 会跨重启保留。
+- 安全提示：共享常驻期间配对码长期有效，用完建议关掉共享开关。
+
+### 手机主动上报共享状态：POST /status（v2.2）
+
+设置里填了 `push_url`（例如 `http://192.168.x.x:8930`）后，手机会向 `<push_url>/status` POST JSON：
+
+```json
+{"t":"mu-status","share":true,"port":8899,"code":"123456","id":"节点id","name":"节点名","ts":1734300000000}
+```
+
+关闭共享时发送：
+
+```json
+{"t":"mu-status","share":false,"ts":1734300005000}
+```
+
+- 共享开启期间每 30 秒重发一次 `share:true`。
+- 该上报走独立线程，不阻塞识别结果推送 `/ai`。
+- 识别结果 POST `/ai` 失败会自动重试（最多 3 次，间隔 1s、2s）。
 
 `items[]` 每条字段：
 
@@ -32,7 +57,8 @@
 | `aiLabel` | 画面分析原文，例如「画面静止 0%；人 2 个 85%；脸 1 张 0.62 · 认识：张三（0.62）」 |
 | `personCount` | 人数（没有检测能力时为 `null`） |
 | `faceCount` | 人脸数（同上） |
-| `faceName` | 认出来的人名；`"陌生人"`=有脸但不在白名单；缺省=没结论 |
+| `faceName` | 认出来的人名；`"陌生人"`=有脸但不在白名单；缺省=没结论（认人开关关闭时不写） |
+| `faceScore` | 人脸识别相似度（0~1 数字）；只匹配成功时出现/有值，无人脸或未匹配时为 `null`/缺省 |
 | `speakerName` | 声纹认出来的人名；`"陌生人"`=有声音但不在白名单；缺省=没算/太安静 |
 
 ## 三、推荐的读法（伪代码）
@@ -68,7 +94,7 @@ curl "http://192.168.x.x:8899/api/v1/ai/recent?code=123456&since=0"
 
 ## 五、还没做（后续）
 
-- 手机**主动** POST 给电脑（现在电脑来拉；主动推要考虑对方没开机、失败重试）
+- ~~手机**主动** POST 给电脑~~（v2.2 已做：识别结果推 `/ai` 失败重试 3 次；共享状态推 `/status`，开启期间每 30 秒重发；电脑侧仍需监听器接收）
 - 视频/声音的**低延迟推流**（现在是 MJPEG 快照流约 5 帧/秒；30fps 视频与声音推流还没做）
 - 多机自动发现（现在要手填 IP）
 

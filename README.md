@@ -104,6 +104,14 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 > 都是 **debug 签名**，自己装用没问题；要发布请换成你自己的 release keystore。
 
+## v2.2 更新（2026-12-16）
+
+- **共享常驻**：打开「互联」共享后，切页、回桌面、锁屏都不再断开，电脑可随时访问；关闭开关才释放端口
+- **配对记忆**：配对 token 持久化到本机（`files/share_paired.json`），重开共享或重启 App 不用重新配对；可点「清空配对」全部作废
+- **白名单热加载**：人脸/声纹白名单文件替换后自动重新加载，不用重启 App
+- **结构化识别结果**：`/api/v1/ai`、`/api/v1/ai/recent` 与本地事件新增 `faceScore`（0~1，无人脸时为 `null`），人数/脸数/人名直接来自结构化状态，不再从中文展示文案里抠
+- **状态上报与推送重试**：共享开启/关闭向 `push_url` 的 `/status` 上报状态（开启期间每 30 秒重发）；识别结果 POST `/ai` 失败自动重试（最多 3 次，间隔 1s、2s）
+
 ## v2.1 更新（2026-12-13）
 
 - **熄屏保活**：屏幕黑了采样和录像都不停（前台服务 + 唤醒锁 + 电池优化豁免）
@@ -112,21 +120,22 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 - **首页重做**：采集模式二选一（全程录 / 变化才录），实时直播独立开关，分组更清楚
 ## 预构建安装包
 
-[`releases/`](releases) 里放了两个真机用得上的分包：
+**到 [Releases](https://github.com/m0hv1217/MU/releases) 页面下载**（仓库里不再重复存二进制，省得每次 clone 拉 90 MB）：
 
 | 文件 | 适用 | 大小 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 主流手机（2017 年后的基本都是） | 47.4 MB |
-| `mu-armv7.apk` | 老手机（32 位 ARM） | 42.2 MB |
+| `mu-arm64-v8a.apk` | 主流手机（2017 年后的基本都是） | 48.1 MB |
+| `mu-armv7.apk` | 老手机（32 位 ARM） | 42.9 MB |
 
+校验值记录在 [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)。
 模拟器用的 x86 / x86_64 包，以及超过 GitHub 单文件 100 MB 限制的通用版，请自行用 `./gradlew :app:assembleDebug` 构建。
 
 ### 校验下载完整性（SHA-256）
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 49,653,221 字节 | `8c870359d43862fe9ead59c509c56f670d85c206e36a905c95c6af5414c6211c` |
-| `mu-armv7.apk` | 44,245,121 字节 | `842639aa2dd045c3b253d0a463415b704a03c0761c21b7e3a53f57d5bb179d9d` |
+| `mu-arm64-v8a.apk` | 50,411,757 字节 | `c958df467ac210a9336a890ac50a1ecdb8373c89709532844224566eaf7c1883` |
+| `mu-armv7.apk` | 45,003,657 字节 | `0fb579c7bbe3316ba5dcd0a8c6d879b0d222879150c5953d9140e737c99aefa5` |
 
 校验命令：
 

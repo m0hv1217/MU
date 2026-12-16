@@ -11,7 +11,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.FileObserver
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.util.Size
+import com.example.visualrecorder.ai.ResultPusher
 import com.example.visualrecorder.data.EventStore
 import com.example.visualrecorder.data.NodeIdentityStore
 import com.example.visualrecorder.storage.StorageManager
@@ -41,6 +43,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.Timer
+import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -60,6 +64,13 @@ internal data class SharedFileContent(
 )
 
 internal data class ShareBinding(val port: Int)
+
+/** 配对后持久化的设备 token 信息（文件：files/share_paired.json）。 */
+internal data class PairedDeviceToken(
+    val deviceId: String,
+    val deviceName: String,
+    val createdAt: Long
+)
 
 /** 本机可录制的一档分辨率；fps 取设备声明的最高帧率上界，仅作协商提示。 */
 internal data class CameraResolution(val w: Int, val h: Int, val fps: Int)
@@ -95,13 +106,17 @@ internal class ShareHttpEngine(
     /** 实时推理结果（给共享页右侧面板用，返回一段 JSON 对象）。 */
     private val aiStatusSource: () -> String = { "{}" },
     /** 识别结果增量（since 游标 → JSON），给电脑/assistant 取用。 */
-    private val aiRecentSource: (Long) -> String = { "{}" }
+    private val aiRecentSource: (Long) -> String = { "{}" },
+    /** 启动时恢复的已配对 token（进程重启后仍然有效）。 */
+    initialPaired: Map<String, PairedDeviceToken> = emptyMap(),
+    /** 配对列表变化时回调（持久化到文件）。 */
+    private val onPairedChanged: (Map<String, PairedDeviceToken>) -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
     private val secureRandom = SecureRandom()
     private val ownerToken = generateToken()
     private val whitelistLock = Any()
-    private val whitelist = LinkedHashMap<String, WhitelistEntry>()
+    private val whitelist = LinkedHashMap<String, PairedDeviceToken>()
     /** 按文件名串行化生成，避免同一张缩略图被并发重复解码。 */
     private val thumbnailLocks = ConcurrentHashMap<String, Any>()
 
@@ -116,6 +131,7 @@ internal class ShareHttpEngine(
 
     init {
         require(PAIRING_CODE_REGEX.matches(pairingCode)) { "配对码必须是 4 或 6 位数字" }
+        synchronized(whitelistLock) { whitelist.putAll(initialPaired) }
     }
 
     @Synchronized
@@ -142,7 +158,6 @@ internal class ShareHttpEngine(
             lastError
         )
 
-        synchronized(whitelistLock) { whitelist.clear() }
         serverSocket = socket
         running.set(true)
         clientExecutor = Executors.newFixedThreadPool(CLIENT_THREADS) { runnable ->
@@ -158,7 +173,6 @@ internal class ShareHttpEngine(
     @Synchronized
     fun stop() {
         running.set(false)
-        synchronized(whitelistLock) { whitelist.clear() }
         runCatching { serverSocket?.close() }
         serverSocket = null
         clientExecutor?.shutdownNow()
@@ -177,6 +191,7 @@ internal class ShareHttpEngine(
     fun clearWhitelistInternal(): Int = synchronized(whitelistLock) {
         val removed = whitelist.size
         whitelist.clear()
+        onPairedChanged(LinkedHashMap(whitelist))
         removed
     }
 
@@ -890,15 +905,15 @@ internal class ShareHttpEngine(
 
     private fun authenticateManagementToken(supplied: String?): TokenAuth {
         if (supplied.isNullOrBlank()) return TokenAuth.MISSING
-        if (MessageDigest.isEqual(
+        // 只认本机 ownerToken：配对过的设备不能借此清空主人的全部配对
+        return if (MessageDigest.isEqual(
                 supplied.toByteArray(StandardCharsets.UTF_8),
                 ownerToken.toByteArray(StandardCharsets.UTF_8)
             )
         ) {
-            return TokenAuth.OK
-        }
-        synchronized(whitelistLock) {
-            return if (whitelist.containsKey(supplied)) TokenAuth.OK else TokenAuth.INVALID
+            TokenAuth.OK
+        } else {
+            TokenAuth.INVALID
         }
     }
 
@@ -916,11 +931,12 @@ internal class ShareHttpEngine(
         do {
             token = generateToken()
         } while (whitelist.containsKey(token))
-        whitelist[token] = WhitelistEntry(
+        whitelist[token] = PairedDeviceToken(
             deviceId = deviceId,
             deviceName = deviceName,
             createdAt = System.currentTimeMillis()
         )
+        onPairedChanged(LinkedHashMap(whitelist))
         token
     }
 
@@ -1243,12 +1259,6 @@ internal class ShareHttpEngine(
         else -> "Error"
     }
 
-    private data class WhitelistEntry(
-        val deviceId: String,
-        val deviceName: String,
-        val createdAt: Long
-    )
-
     private enum class TokenAuth { OK, MISSING, INVALID }
 
     private companion object {
@@ -1306,6 +1316,19 @@ class ShareServer(
     private var engine: ShareHttpEngine? = null
     @Volatile private var activePort: Int = 0
     @Volatile private var managementToken: String? = null
+    @Volatile private var activePairingCode: String? = null
+    @Volatile private var activeIdentityId: String = ""
+    @Volatile private var activeIdentityName: String = ""
+    /** 共享服务当前信息；启动成功时赋值，停止时清空（Activity 重建后据此恢复界面）。 */
+    @Volatile var currentInfo: ShareServerInfo? = null
+        private set
+    val isRunning: Boolean get() = currentInfo != null
+    private val pairedFile = File(appContext.filesDir, "share_paired.json")
+    private val pairedExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "VisualRecorder-Share-Paired").apply { isDaemon = true }
+    }
+    private val statusTimerLock = Any()
+    private var statusTimer: Timer? = null
     private val thumbnailCacheDir = File(appContext.cacheDir, "thumbs")
     @Volatile private var eventStoreObserver: FileObserver? = null
     @Volatile private var cacheCleanupExecutor: ExecutorService? = null
@@ -1372,9 +1395,94 @@ class ShareServer(
         if (!file.exists()) 0 else org.json.JSONArray(file.readText()).length()
     }.getOrDefault(0)
 
+    /** 读取持久化的配对 token；坏文件当空处理，最多 64 条。 */
+    private fun loadPairedTokens(): Map<String, PairedDeviceToken> {
+        if (!pairedFile.exists()) return emptyMap()
+        return runCatching {
+            val root = org.json.JSONObject(pairedFile.readText())
+            val result = LinkedHashMap<String, PairedDeviceToken>()
+            val keys = root.keys()
+            while (keys.hasNext() && result.size < 64) {
+                val token = keys.next()
+                if (token.isBlank()) continue
+                val obj = root.optJSONObject(token) ?: continue
+                result[token] = PairedDeviceToken(
+                    deviceId = obj.optString("deviceId"),
+                    deviceName = obj.optString("deviceName"),
+                    createdAt = obj.optLong("createdAt")
+                )
+            }
+            result
+        }.onFailure {
+            Log.w(TAG, "读取配对文件失败，按空处理", it)
+        }.getOrDefault(emptyMap())
+    }
+
+    /** 把配对 token 快照写到 files/share_paired.json（独立单线程，先写 .tmp 再 rename）。 */
+    private fun persistPairedTokens(tokens: Map<String, PairedDeviceToken>) {
+        val snapshot = tokens.entries.take(64).associate { it.key to it.value }
+        runCatching {
+            pairedExecutor.execute {
+                runCatching {
+                    val root = org.json.JSONObject()
+                    for ((token, entry) in snapshot) {
+                        root.put(token, org.json.JSONObject().apply {
+                            put("deviceId", entry.deviceId)
+                            put("deviceName", entry.deviceName)
+                            put("createdAt", entry.createdAt)
+                        })
+                    }
+                    val tmp = File(pairedFile.parentFile, pairedFile.name + ".tmp")
+                    tmp.writeText(root.toString())
+                    if (pairedFile.exists()) pairedFile.delete()
+                    if (!tmp.renameTo(pairedFile)) {
+                        pairedFile.writeText(root.toString())
+                        tmp.delete()
+                    }
+                }.onFailure { Log.w(TAG, "写入配对文件失败", it) }
+            }
+        }.onFailure { Log.w(TAG, "提交配对文件写入失败", it) }
+    }
+
+    private fun buildShareStatusJson(): String? {
+        val info = currentInfo ?: return null
+        return org.json.JSONObject().apply {
+            put("t", "mu-status")
+            put("share", true)
+            put("port", info.port)
+            put("code", activePairingCode ?: info.pairingCode)
+            put("id", activeIdentityId)
+            put("name", activeIdentityName)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+    }
+
+    /** 共享期间每 30 秒重发一次 share:true（daemon 定时器，stop() 停）。 */
+    private fun startStatusTimer() {
+        synchronized(statusTimerLock) {
+            statusTimer?.cancel()
+            statusTimer = Timer("mu-share-status", true).apply {
+                scheduleAtFixedRate(object : TimerTask() {
+                    override fun run() {
+                        val json = buildShareStatusJson() ?: return
+                        ResultPusher.pushStatus(json)
+                    }
+                }, 30_000L, 30_000L)
+            }
+        }
+    }
+
+    private fun stopStatusTimer() {
+        synchronized(statusTimerLock) {
+            statusTimer?.cancel()
+            statusTimer = null
+        }
+    }
+
     suspend fun start(): Result<ShareServerInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            stop()
+            // 仅当确实有引擎在跑时才先停，避免重开时误发 share:false 状态
+            if (engine != null) stop()
             startEventStoreObserver()
             val identity = identityStore.getOrCreate(defaultNodeName())
             val code = 100000 + SecureRandom().nextInt(900000)
@@ -1433,16 +1541,21 @@ class ShareServer(
                         ",\"note\":\"快照流；要低延迟 30fps 视频需要后续推流链路（尚未实现）\"}"
                 },
                 capabilitySource = { capabilityJson() },
-                aiStatusSource = { aiStatusProvider?.invoke() ?: "{}" },
+                aiStatusSource = { aiStatusProvider?.invoke() ?: EMPTY_AI_STATUS },
                 aiRecentSource = { since ->
                     val (latest, items) = com.example.visualrecorder.ai.AiOutbox.recent(since)
                     "{\"latest\":" + latest + ",\"count\":" + items.length() + ",\"items\":" + items + "}"
-                }
+                },
+                initialPaired = loadPairedTokens(),
+                onPairedChanged = { tokens -> persistPairedTokens(tokens) }
             )
             val binding = newEngine.start()
             engine = newEngine
             activePort = binding.port
             managementToken = newEngine.managementToken()
+            activePairingCode = code.toString()
+            activeIdentityId = identity.id
+            activeIdentityName = identity.name
             // 多机自动发现：广播自己的「真实端口 + 能力摘要」，关共享时在 stop() 里停掉
             Discovery.start(
                 nodeId = identity.id,
@@ -1450,18 +1563,36 @@ class ShareServer(
                 actualPort = binding.port,
                 extraJson = { capabilityJson() }
             )
-            ShareServerInfo(
+            val info = ShareServerInfo(
                 port = binding.port,
                 pairingCode = code.toString(),
                 localIp = findLanIpv4(appContext),
                 cameraResolutionCount = resolutions.size
             )
+            currentInfo = info
+            // 状态上报：开启时立刻发一次，之后每 30 秒重发
+            buildShareStatusJson()?.let { ResultPusher.pushStatus(it) }
+            startStatusTimer()
+            info
         }.onFailure {
             stop()
         }
     }
 
     fun stop() {
+        val wasRunning = engine != null || currentInfo != null
+        stopStatusTimer()
+        if (wasRunning) {
+            ResultPusher.pushStatus(org.json.JSONObject().apply {
+                put("t", "mu-status")
+                put("share", false)
+                put("ts", System.currentTimeMillis())
+            }.toString())
+        }
+        currentInfo = null
+        activePairingCode = null
+        activeIdentityId = ""
+        activeIdentityName = ""
         Discovery.stop()
         // 关共享要立刻释放麦克风：只靠 30 秒空闲看门狗的话，用户关了共享还会被听半分钟
         com.example.visualrecorder.audio.LiveAudioSource.stop()
@@ -1697,6 +1828,23 @@ class ShareServer(
         if (parts.size < 2 || parts[0] != "172") return false
         val second = parts[1].toIntOrNull() ?: return false
         return second in 16..31
+    }
+
+    private companion object {
+        const val TAG = "ShareServer"
+
+        /** 共享仍存活但 Activity 已销毁（aiStatusProvider 为空）时的兜底状态；键与 MainActivity 保持一致。 */
+        val EMPTY_AI_STATUS: String = org.json.JSONObject().apply {
+            put("summary", "")
+            put("personCount", org.json.JSONObject.NULL)
+            put("faceCount", org.json.JSONObject.NULL)
+            put("faceName", "")
+            put("faceScore", org.json.JSONObject.NULL)
+            put("speakerName", "")
+            put("captureMode", "")
+            put("aiEnabled", false)
+            put("updatedAt", "")
+        }.toString()
     }
 }
 

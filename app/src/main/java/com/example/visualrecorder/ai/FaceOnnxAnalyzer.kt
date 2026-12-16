@@ -54,6 +54,8 @@ class FaceOnnxAnalyzer(
         val startMs = System.currentTimeMillis()
         return try {
             ensureSession()
+            // 每帧检查白名单文件是否被替换：即使画面里没人，也要触发热加载
+            recognizer?.refreshIfChanged()
             val session = session ?: return AnalyzeResult("模型未就绪", 0f)
             val bitmap = decode(frame.jpeg) ?: return AnalyzeResult("画面解码失败", 0f)
             val (input, canvas) = preprocess(bitmap)
@@ -66,24 +68,44 @@ class FaceOnnxAnalyzer(
                     val ms = System.currentTimeMillis() - startMs
                     val topScore = faces.maxOfOrNull { it.score } ?: 0f
                     val largestRatio = faces.maxOfOrNull { ((it.x2 - it.x1) * (it.y2 - it.y1)) / (SIZE * SIZE) } ?: 0f
-                    // 有脸且装了识别器时，取最大的一张脸做"是不是认识的人"
+                    // 有脸、装了识别器且认人开关打开时，取最大的一张脸做"是不是认识的人"
                     var identity: String? = null
+                    var faceName: String? = null
+                    var faceScore: Double? = null
                     val largest = faces.maxByOrNull { (it.x2 - it.x1) * (it.y2 - it.y1) }
-                    if (recognizer != null && largest != null) {
+                    if (recognizer != null && FaceRecognizer.enabled && largest != null) {
                         val box = FaceRecognizer.FaceBox(largest.x1, largest.y1, largest.x2, largest.y2, largest.score)
                         val embedding = recognizer.embed(canvas, box)
                         if (embedding != null) {
                             val matched = recognizer.identify(embedding)
-                            identity = when {
-                                matched != null -> "认识：${matched.first}（${"%.2f".format(matched.second)}）"
-                                recognizer.loadedNames.isEmpty() -> null   // 没白名单就不下结论
-                                else -> "不认识"
+                            when {
+                                matched != null -> {
+                                    identity = "认识：${matched.first}（${"%.2f".format(matched.second)}）"
+                                    faceName = matched.first
+                                    faceScore = matched.second.toDouble()
+                                }
+                                recognizer.loadedNames.isEmpty() -> {
+                                    // 没白名单就不下结论
+                                    identity = null
+                                    faceName = null
+                                    faceScore = null
+                                }
+                                else -> {
+                                    identity = "不认识"
+                                    faceName = "陌生人"
+                                    faceScore = null
+                                }
                             }
                         }
                     }
                     canvas.recycle()
                     val baseLabel = if (faces.isEmpty()) "画面无人脸" else "脸 ${faces.size} 张"
                     val label = if (identity != null) "$baseLabel · $identity" else baseLabel
+                    val data = buildMap<String, Any> {
+                        put("faceCount", faces.size)
+                        faceName?.let { put("faceName", it) }
+                        faceScore?.let { put("faceScore", it) }
+                    }
                     Log.i(
                         TAG,
                         "人脸推理 ${ms}ms，检出 ${faces.size} 张，最高分 ${"%.2f".format(topScore)}，最大脸占比 ${"%.3f".format(largestRatio)}"
@@ -91,7 +113,8 @@ class FaceOnnxAnalyzer(
                     AnalyzeResult(
                         label = label,
                         confidence = topScore.coerceIn(0f, 1f),
-                        note = "${ms}ms"
+                        note = "${ms}ms",
+                        data = data
                     )
                 }
             }

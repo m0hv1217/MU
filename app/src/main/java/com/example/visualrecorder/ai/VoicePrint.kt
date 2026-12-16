@@ -21,18 +21,63 @@ class VoicePrint(
     private var env: OrtEnvironment? = null
     private var session: OrtSession? = null
     private var inputName = "x"
-    private var whitelist: List<Pair<String, FloatArray>> = emptyList()
-    var loadedNames: List<String> = emptyList()
+    @Volatile private var whitelist: List<Pair<String, FloatArray>> = emptyList()
+    @Volatile var loadedNames: List<String> = emptyList()
         private set
 
+    /** 白名单文件的 (mtime, length) 指纹；变化时热加载。 */
+    @Volatile private var whitelistStamp: Long = -1L
+
     init {
-        whitelist = readWhitelist(whitelistFile)
-        loadedNames = whitelist.map { it.first }
+        loadWhitelistFromDisk(initial = true)
         Log.i(
             TAG,
             "声纹白名单 ${whitelist.size} 人" +
                 if (whitelist.isEmpty()) "（没有白名单文件，只算特征不认人）" else "：${loadedNames.joinToString("、")}"
         )
+    }
+
+    /**
+     * 白名单热加载：文件存在时按 (mtime, length) 判断是否变化，变化就重读；
+     * 解析失败保留旧名单（避免 adb 覆盖瞬间读到半截把名单清空）；文件被删则置空。
+     */
+    @Synchronized
+    private fun loadWhitelistFromDisk(initial: Boolean): Boolean {
+        val file = whitelistFile
+        if (file == null || !file.exists()) {
+            val had = whitelist.isNotEmpty()
+            whitelist = emptyList()
+            loadedNames = emptyList()
+            whitelistStamp = -1L
+            if (!initial && had) {
+                Log.i(TAG, "声纹白名单已重新加载：0 人（文件已删除）")
+            }
+            return had
+        }
+        val stamp = file.lastModified() * 1000L + file.length()
+        if (!initial && stamp == whitelistStamp) return false
+        val parsed = readWhitelist(file)
+        if (parsed == null) {
+            if (!initial) Log.w(TAG, "声纹白名单解析失败，保留旧名单 ${loadedNames.size} 人")
+            return false
+        }
+        whitelist = parsed
+        loadedNames = parsed.map { it.first }
+        whitelistStamp = stamp
+        if (!initial) {
+            Log.i(
+                TAG,
+                "声纹白名单已重新加载：${loadedNames.size} 人" +
+                    if (loadedNames.isEmpty()) "" else "：${loadedNames.joinToString("、")}"
+            )
+        }
+        return true
+    }
+
+    /** 每次识别前调用：文件变化才重读，开销只有一次 stat。 */
+    @Synchronized
+    fun refreshIfChanged() {
+        loadWhitelistFromDisk(initial = false)
     }
 
     private fun ensureSession() {
@@ -88,11 +133,13 @@ class VoicePrint(
 
     /** 与白名单比对；白名单为空或都不够像返回 null。 */
     fun identify(embedding: FloatArray): Pair<String, Float>? {
+        refreshIfChanged()
         if (!enabled) return null            // 声纹开关已关：不判谁在说话
-        if (whitelist.isEmpty()) return null
+        val current = whitelist
+        if (current.isEmpty()) return null
         var bestName: String? = null
         var bestScore = -1f
-        for ((name, known) in whitelist) {
+        for ((name, known) in current) {
             if (known.size != embedding.size) continue
             var dot = 0f
             for (i in embedding.indices) dot += embedding[i] * known[i]
@@ -105,8 +152,9 @@ class VoicePrint(
         return if (bestScore >= THRESHOLD) name to bestScore else null
     }
 
-    private fun readWhitelist(file: File?): List<Pair<String, FloatArray>> {
-        if (file == null || !file.exists()) return emptyList()
+    /** 解析失败返回 null（调用方保留旧名单）；文件不存在由调用方清空。 */
+    private fun readWhitelist(file: File?): List<Pair<String, FloatArray>>? {
+        if (file == null || !file.exists()) return null
         return runCatching {
             val array = JSONArray(file.readText())
             val result = ArrayList<Pair<String, FloatArray>>(array.length())
@@ -121,7 +169,7 @@ class VoicePrint(
             result
         }.getOrElse {
             Log.w(TAG, "声纹白名单读取失败", it)
-            emptyList()
+            null
         }
     }
 

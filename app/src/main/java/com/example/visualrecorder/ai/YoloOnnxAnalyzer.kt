@@ -62,7 +62,8 @@ class YoloOnnxAnalyzer(private val modelFile: File) : FrameAnalyzer {
                     AnalyzeResult(
                         label = label,
                         confidence = parsed.topScore.coerceIn(0f, 1f),
-                        note = "${ms}ms"
+                        note = "${ms}ms",
+                        data = mapOf("personCount" to parsed.count)
                     )
                 }
             }

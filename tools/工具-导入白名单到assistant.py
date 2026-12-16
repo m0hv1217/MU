@@ -20,7 +20,8 @@ import time
 
 import numpy as np
 
-ASSISTANT = r"E:\Dedicated folder for programming exercises\venv\snn_env\project\Assistant"
+# assistant 工程目录：用环境变量 ASSISTANT_HOME 指定
+ASSISTANT = os.environ.get("ASSISTANT_HOME", r"<assistant工程目录>")
 SPEAKER_DIR = os.path.join(ASSISTANT, "data", "asr_data", "persistent", "speaker")
 DB = os.path.join(SPEAKER_DIR, "speakers.db")
 EMB_DIR = os.path.join(SPEAKER_DIR, "embeddings")

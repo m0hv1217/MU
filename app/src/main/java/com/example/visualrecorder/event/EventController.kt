@@ -110,6 +110,11 @@ data class RecorderUiState(
     val activityMarkText: String? = null,
     /** 最近一次 AI 分析结果（没注册分析器时为 null）。 */
     val aiSummary: String? = null,
+    /** 最近一次 AI 分析的结构化数值（不再从中文文案里抠）。 */
+    val aiPersonCount: Int? = null,
+    val aiFaceCount: Int? = null,
+    val aiFaceName: String? = null,
+    val aiFaceScore: Double? = null,
     /** 最近一次声纹结论（给首页汇总行用）。 */
     val lastSpeaker: String? = null,
     /** 认人开关当前值（分析中心可改）。 */
@@ -610,8 +615,18 @@ class EventController(
             }
             if (results.isEmpty()) return@launch
             val summary = results.joinToString("；") { "${it.label} ${(it.confidence * 100).toInt()}%" }
+            val extras = LinkedHashMap<String, Any>()
+            for (result in results) extras.putAll(result.data)
             Log.i(TAG, "AI 分析：$summary")
-            _ui.update { it.copy(aiSummary = summary) }
+            _ui.update {
+                it.copy(
+                    aiSummary = summary,
+                    aiPersonCount = extras["personCount"] as? Int,
+                    aiFaceCount = extras["faceCount"] as? Int,
+                    aiFaceName = extras["faceName"] as? String,
+                    aiFaceScore = (extras["faceScore"] as? Number)?.toDouble()
+                )
+            }
         }
     }
 
@@ -1420,6 +1435,8 @@ class EventController(
             val recordingSpeaker = withContext(Dispatchers.IO) {
                 recognizeSpeakerFrom(savedVideo.uri)
             }
+            val aiUi = _ui.value
+            val aiSummary = aiUi.aiSummary
             val record = EventRecord(
                 id = UUID.randomUUID().toString(),
                 fileName = "$uniqueName.mp4",
@@ -1431,10 +1448,15 @@ class EventController(
                 hadPreroll = hadPreroll,
                 videoWidth = recordingResolution?.width ?: 0,
                 videoHeight = recordingResolution?.height ?: 0,
-                aiLabel = _ui.value.aiSummary,   // 录制这一刻的分析结论（没有分析器时为 null）
-                personCount = extractPersonCount(_ui.value.aiSummary),
-                faceCount = extractFaceCount(_ui.value.aiSummary),
-                faceName = if (currentSettings.faceRecognition) extractFaceName(_ui.value.aiSummary) else null,
+                aiLabel = aiSummary,   // 录制这一刻的分析结论（没有分析器时为 null）
+                personCount = aiUi.aiPersonCount ?: extractPersonCount(aiSummary),
+                faceCount = aiUi.aiFaceCount ?: extractFaceCount(aiSummary),
+                faceName = if (currentSettings.faceRecognition) {
+                    aiUi.aiFaceName ?: extractFaceName(aiSummary)
+                } else {
+                    null
+                },
+                faceScore = if (currentSettings.faceRecognition) aiUi.aiFaceScore else null,
                 speakerName = recordingSpeaker
             )
             eventStore.add(record)
@@ -2011,6 +2033,8 @@ class EventController(
 
             val name = storage.uniqueVideoName("Monitor_" + nameFormat.format(Date(System.currentTimeMillis())))
             val imported = importCachedVideo(finalFile, name, concat.durationMs)
+            val aiUi = _ui.value
+            val aiSummary = aiUi.aiSummary
             val record = EventRecord(
                 id = UUID.randomUUID().toString(),
                 fileName = "$name.mp4",
@@ -2023,10 +2047,15 @@ class EventController(
                 videoWidth = finalWidth,
                 videoHeight = finalHeight,
                 // 合并产出取收尾这一刻的分析结论（多段里最后一段的状态），没有分析器时为 null
-                aiLabel = _ui.value.aiSummary,
-                personCount = extractPersonCount(_ui.value.aiSummary),
-                faceCount = extractFaceCount(_ui.value.aiSummary),
-                faceName = if (currentSettings.faceRecognition) extractFaceName(_ui.value.aiSummary) else null,
+                aiLabel = aiSummary,
+                personCount = aiUi.aiPersonCount ?: extractPersonCount(aiSummary),
+                faceCount = aiUi.aiFaceCount ?: extractFaceCount(aiSummary),
+                faceName = if (currentSettings.faceRecognition) {
+                    aiUi.aiFaceName ?: extractFaceName(aiSummary)
+                } else {
+                    null
+                },
+                faceScore = if (currentSettings.faceRecognition) aiUi.aiFaceScore else null,
                 speakerName = withContext(Dispatchers.IO) { recognizeSpeakerFrom(imported.uri) }
             )
             eventStore.add(record)

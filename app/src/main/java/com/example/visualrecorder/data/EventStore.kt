@@ -36,6 +36,8 @@ data class EventRecord(
     val faceCount: Int? = null,
     /** 认出来是谁（白名单里的名字）；没白名单时为 null；"陌生人"表示有脸但不在白名单。 */
     val faceName: String? = null,
+    /** 人脸识别相似度（0~1）；没人脸或没匹配上时为 null。 */
+    val faceScore: Double? = null,
     /** 声纹认出来是谁；null=没算声纹；"陌生人"=算了但不在白名单。 */
     val speakerName: String? = null
 )
@@ -146,6 +148,7 @@ class EventStore(private val context: Context) {
                 personCount = if (o.has("personCount") && !o.isNull("personCount")) o.optInt("personCount") else null,
                 faceCount = if (o.has("faceCount") && !o.isNull("faceCount")) o.optInt("faceCount") else null,
                 faceName = if (o.has("faceName") && !o.isNull("faceName")) o.optString("faceName") else null,
+                faceScore = if (o.has("faceScore") && !o.isNull("faceScore")) o.optDouble("faceScore") else null,
                 speakerName = if (o.has("speakerName") && !o.isNull("speakerName")) o.optString("speakerName") else null
             )
         }
@@ -174,6 +177,7 @@ class EventStore(private val context: Context) {
                     r.personCount?.let { put("personCount", it) }
                     r.faceCount?.let { put("faceCount", it) }
                     r.faceName?.let { put("faceName", it) }
+                    r.faceScore?.let { put("faceScore", it) }
                     r.speakerName?.let { put("speakerName", it) }
                 }
             )

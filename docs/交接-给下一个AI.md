@@ -21,7 +21,7 @@
 ## 二、怎么构建、怎么上机
 
 ```powershell
-$env:JAVA_HOME="D:\Android_Studio\jbr"      # 必须，否则 Gradle / apksigner 都不干活
+$env:JAVA_HOME="<JDK 17+ 目录，例如 Android Studio 自带的 jbr>"      # 必须，否则 Gradle / apksigner 都不干活
 cd "<工程目录>"
 .\gradlew.bat :app:assembleDebug --console=plain
 # 产物：app\build\outputs\apk\debug\app-*.apk（ABI splits 五个包）

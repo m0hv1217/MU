@@ -26,11 +26,12 @@ data class FrameData(
     val height: Int = 0
 )
 
-/** 分析结果：命中标签 + 置信度 + 可选的补充说明。 */
+/** 分析结果：命中标签 + 置信度 + 可选的补充说明 + 结构化数据（供接口/事件直接使用）。 */
 data class AnalyzeResult(
     val label: String,
     val confidence: Float,
-    val note: String? = null
+    val note: String? = null,
+    val data: Map<String, Any> = emptyMap()
 )
 
 /**

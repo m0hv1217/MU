@@ -14,7 +14,8 @@ import os
 import sqlite3
 import numpy as np
 
-ASSISTANT = r"E:\Dedicated folder for programming exercises\venv\snn_env\project\Assistant"
+# assistant 工程目录：用环境变量 ASSISTANT_HOME 指定
+ASSISTANT = os.environ.get("ASSISTANT_HOME", r"<assistant工程目录>")
 DB = os.path.join(ASSISTANT, "data", "asr_data", "persistent", "speaker", "speakers.db")
 OUT = r"<工程目录>/.dsh-dev\models\voice_whitelist_assistant.json"
 

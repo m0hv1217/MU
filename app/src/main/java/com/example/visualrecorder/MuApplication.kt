@@ -8,7 +8,10 @@ import com.example.visualrecorder.ai.AiRegistry
 import com.example.visualrecorder.ai.MotionAnalyzer
 import com.example.visualrecorder.data.ActivityLog
 import com.example.visualrecorder.data.ActivityStore
+import com.example.visualrecorder.data.EventStore
 import com.example.visualrecorder.ai.ModelStore
+import com.example.visualrecorder.share.ShareServer
+import com.example.visualrecorder.storage.StorageManager
 import com.example.visualrecorder.ai.FaceOnnxAnalyzer
 import com.example.visualrecorder.ai.FaceRecognizer
 import com.example.visualrecorder.ai.YoloOnnxAnalyzer
@@ -27,6 +30,11 @@ class MuApplication : Application(), LifecycleOwner {
     /** 声纹实例（没有模型时为 null），供启动自检与录音后的识别复用。 */
     var voicePrint: VoicePrint? = null
         private set
+
+    /** 进程级单例：事件索引 / 存储 / 局域网共享服务（Activity 重建也不丢端口与配对码）。 */
+    val eventStore: EventStore by lazy { EventStore(this) }
+    val storage: StorageManager by lazy { StorageManager(this) }
+    val shareServer: ShareServer by lazy { ShareServer(this, eventStore, storage) }
 
     private val registry = LifecycleRegistry(this)
 

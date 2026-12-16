@@ -55,6 +55,7 @@ object AiOutbox {
                 record.personCount?.let { put("personCount", it) }
                 record.faceCount?.let { put("faceCount", it) }
                 record.faceName?.let { put("faceName", it) }
+                record.faceScore?.let { put("faceScore", it) }
                 record.speakerName?.let { put("speakerName", it) }
             }
             items.add(nextSeq to obj)

@@ -14,7 +14,9 @@ import torchaudio
 from torchaudio.compliance import kaldi
 import onnxruntime as ort
 
-MODEL = r"E:\Dedicated folder for programming exercises\venv\snn_env\project\Assistant\ASR\models\model_speaker\3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+# assistant 工程目录（放模型的地方）：用环境变量 ASSISTANT_HOME 指定
+ASSISTANT = os.environ.get("ASSISTANT_HOME", r"<assistant工程目录>")
+MODEL = os.path.join(ASSISTANT, "ASR", "models", "model_speaker", "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx")
 OUT = r"<工程目录>/.dsh-dev\models\voice_whitelist_live.json"
 
 sess = ort.InferenceSession(MODEL, providers=["CPUExecutionProvider"])

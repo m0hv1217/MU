@@ -108,15 +108,11 @@ onPickModelFolder: () -> Unit = {},
     onToggleShareServer: (Boolean) -> Unit,
     onFetchRemoteShare: (String, String) -> Unit,
     onDownloadRemoteShare: (String, String, RemoteEvent) -> Unit,
-    onClearShareWhitelist: () -> Unit,
-    onCloseShare: () -> Unit
+    onClearShareWhitelist: () -> Unit
 ) {
     var screen by remember { mutableStateOf(AppScreen.MAIN) }
 
     fun navigateTo(target: AppScreen) {
-        if (screen == AppScreen.SHARE && target != AppScreen.SHARE) {
-            onCloseShare()
-        }
         screen = target
         if (target == AppScreen.EVENTS || target == AppScreen.SETTINGS) onRefreshEvents()
     }
