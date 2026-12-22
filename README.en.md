@@ -94,6 +94,12 @@ echo "sdk.dir=/path/to/Android/Sdk" > local.properties
 
 Outputs are **debug-signed**; replace with your own release keystore before publishing.
 
+## What's new in v2.15 (2026-12-22)
+
+- **Stream test layout**: The functional-test and connection-test content now scrolls in its own area, while the bottom four-mode button row (USB / LAN / Bluetooth / Local) and the verdict bar stay pinned; after an audio result is shown and the log is saved, all four mode buttons remain visible on one screen.
+- **Keep-screen-on flag follows lifecycle**: Pressing Home (ON_STOP) clears FLAG_KEEP_SCREEN_ON from the Activity window, and returning to the app (ON_START) re-applies it according to the effective keep-screen-on rules; the screen board page still keeps the screen on while open and restores the original rule after leaving it.
+- **Version**: versionCode 17 / versionName "2.15".
+
 ## What's new in v2.14 (2026-12-21)
 
 - **Phone screen board (wireless hive `screen.show`)**: `POST /hive/v0/ops` gains a sixth op, `screen.show` (enable it per device under Hive → trust list → Authorize → 「手机提示屏（screen.show）」 on the phone; **off by default**, disabling takes effect immediately):

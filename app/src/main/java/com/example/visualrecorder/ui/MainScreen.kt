@@ -5,6 +5,9 @@ import com.example.visualrecorder.hive.HiveUiState
 import android.app.Activity
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -150,14 +153,37 @@ onPickModelFolder: () -> Unit = {},
     // 用 PowerGuard 的可观察有效值：自动档未插电（含 20–24% 回差期）不保持常亮，但不改用户保存的开关值；
     // 提示屏页面期间强制常亮（退出后恢复原规则），旗标统一在这里管理。
     val wantKeepScreenOn = effectiveKeepScreenOn || screen == AppScreen.SCREEN_BOARD
-    DisposableEffect(wantKeepScreenOn) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, wantKeepScreenOn) {
         val window = (view.context as? Activity)?.window
-        if (wantKeepScreenOn) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val lifecycle = lifecycleOwner.lifecycle
+        fun applyKeepScreenOnFlag() {
+            if (wantKeepScreenOn && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (wantKeepScreenOn) {
+                        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        // 同一 Activity 内切到提示屏页不会触发 ON_START：注册后按当前生命周期状态立即落旗。
+        applyKeepScreenOnFlag()
         onDispose {
+            lifecycle.removeObserver(observer)
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }

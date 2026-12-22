@@ -1000,10 +1000,16 @@ fun StreamTestScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFFF3F6F7))
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -1508,6 +1514,8 @@ fun StreamTestScreen(
                 }
             }
         }
+        }
+        // 底部四模式键 + 蓝牙权限提示 + 结论条固定不随上方内容滚动
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             StreamModeButton.values().forEach { mode ->
                 val selected = selectedMode == mode

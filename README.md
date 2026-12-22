@@ -118,6 +118,12 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 > 都是 **debug 签名**，自己装用没问题；要发布请换成你自己的 release keystore。
 
+## v2.15 更新（2026-12-22）
+
+- **推流测试页排版**：功能测试与连接测试内容改为可滚动区域，底部四模式键行（USB / 局域网 / 蓝牙 / 本地）与结论条固定不滚动；录音 tab 有结果并保存日志后，四个模式键仍在一屏内可见。
+- **常亮位随生命周期管理**：按 Home 进入后台（ON_STOP）时清除窗口的 FLAG_KEEP_SCREEN_ON，回到 App（ON_START）时按当前有效常亮规则重新加上；「提示屏」页仍在打开期间保持常亮，退回主页后恢复原规则。
+- **版本**：versionCode 17 / versionName "2.15"。
+
 ## v2.14 更新（2026-12-21）
 
 - **手机提示屏（无线蜂群 `screen.show`）**：`POST /hive/v0/ops` 新增第 6 个 op `screen.show`（需在手机「蜂群网络 → 信任列表 → 授权（设备授权）」里逐设备打开「手机提示屏（screen.show）」，**默认关**，关闭立即生效）：
