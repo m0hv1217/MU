@@ -50,6 +50,8 @@ data class ShareUiState(
     val address: String? = null,
     val pairingCode: String? = null,
     val serverError: String? = null,
+    /** 电量守护暂停/恢复提示（如「电量守护已暂停：电量低于 20%」）；未暂停时为 null。 */
+    val guardNotice: String? = null,
     val remoteLoading: Boolean = false,
     val remoteEvents: List<RemoteEvent> = emptyList(),
     val remoteError: String? = null,
@@ -118,6 +120,15 @@ fun ShareScreen(
                         checked = state.enabled,
                         onCheckedChange = onToggleServer,
                         enabled = !state.starting
+                    )
+                }
+
+                state.guardNotice?.let {
+                    Text(
+                        text = it,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE65100)
                     )
                 }
 

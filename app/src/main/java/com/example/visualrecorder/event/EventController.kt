@@ -1,15 +1,19 @@
 package com.example.visualrecorder.event
 
+import android.Manifest
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.LifecycleOwner
 import com.example.visualrecorder.audio.AudioOnlyRecorder
+import com.example.visualrecorder.audio.LiveAudioSource
 import com.example.visualrecorder.ai.AiRegistry
 import com.example.visualrecorder.ai.FrameData
 import com.example.visualrecorder.MuApplication
+import com.example.visualrecorder.camera.CameraCatalog
 import com.example.visualrecorder.camera.CameraController
 import com.example.visualrecorder.camera.CameraResolutionCatalog
 import com.example.visualrecorder.camera.LiveSnapshotSource
@@ -54,6 +58,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import com.example.visualrecorder.notify.Notifier
+import com.example.visualrecorder.service.AttachService
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -86,9 +92,16 @@ data class RecorderUiState(
     val videoTargetHeight: Int = 0,
     val storageLimitMb: Int = RecorderSettings.DEFAULT_STORAGE_LIMIT_MB,
     val resolutionFallbackMessage: String? = null,
+    val cameraId: String = "",
+    val cameraFallbackMessage: String? = null,
+    val cameraSwitchMessage: String? = null,
     val cameraRestarting: Boolean = false,
     /** 监控直播占用相机时为 true；此时禁止开始采样/录像。 */
     val liveActive: Boolean = false,
+    /** USB 外接（给电脑当麦克风/摄像头）是否开启；不落盘、App 重启不自动开。 */
+    val usbAttachActive: Boolean = false,
+    /** USB 外接最近一次错误文案（设置页红字 / 服务启动失败提示）。 */
+    val usbAttachError: String? = null,
     /** 正在后台压缩的事件数量；>0 时界面显示「正在压缩 N 条…」。 */
     val compressionActive: Int = 0,
     /** 监控模式（分段连续录制）是否进行中。 */
@@ -121,6 +134,10 @@ data class RecorderUiState(
     val faceRecognition: Boolean = true,
     /** 声纹开关当前值（分析中心可改）。 */
     val speakerRecognition: Boolean = true,
+    /** 电量守护设置（设置页显示与持久化用）。 */
+    val powerGuardEnabled: Boolean = true,
+    val powerGuardMode: String = "auto",
+    val tempGuardEnabled: Boolean = true,
     /** 识别结果推送到这台电脑的地址；空=不推。 */
     val pushUrl: String = "",
     val events: List<EventRecord> = emptyList(),
@@ -139,7 +156,7 @@ class EventController(
     private val eventStore: EventStore,
     private val storage: StorageManager,
     private val camera: CameraController
-) {
+) : MuApplication.UsbAttachHost {
 
     private val _ui = MutableStateFlow(RecorderUiState())
     val ui: StateFlow<RecorderUiState> = _ui.asStateFlow()
@@ -165,6 +182,16 @@ class EventController(
 
     /** 值守期间允许在后台继续跑（由前台服务保活）；用户点停止时置 false。 */
     private var backgroundWatchAllowed = false
+
+    /** USB 外接（给电脑当麦克风/摄像头）是否开启；与 MuApplication.usbAttachActive 同步。 */
+    @Volatile var attachActive: Boolean = false
+        private set
+
+    /** RECORD_AUDIO 缺失时由 MainActivity 发起权限请求的回调（不置 active）。 */
+    @Volatile var onRequestUsbAttachAudioPermission: (() -> Unit)? = null
+
+    /** 需要给用户看的 USB 外接中文提示（toast）。 */
+    @Volatile var onUsbAttachMessage: ((String) -> Unit)? = null
 
     private var monitorJob: Job? = null
     private var monitorSession: MonitorSession? = null
@@ -196,6 +223,12 @@ class EventController(
     private val compressionJobs = ConcurrentHashMap<String, Job>()
 
     init {
+        // 进程级 USB 外接宿主注册：Activity 重建/销毁后状态仍由 MuApplication 收口
+        (context.applicationContext as? MuApplication)?.let { app ->
+            app.attachHost = this
+            attachActive = app.usbAttachActive.get()
+            if (attachActive) _ui.update { it.copy(usbAttachActive = true) }
+        }
         // 首页恢复上次的活动标记（存在 activity.json 里的）
         ActivityLog.latest()?.let { marker ->
             _ui.update { it.copy(activityMarkText = formatActivity(marker)) }
@@ -243,6 +276,7 @@ class EventController(
         scope.launch {
             appSettings.settings.collect { s ->
                 currentSettings = s
+                camera.setCameraId(s.cameraId)
                 AudioSettings.set(s.recordAudio && s.captureMode != CaptureMode.VISION_ONLY)   // 只看模式强制不录音
                 com.example.visualrecorder.ai.ResultPusher.setTarget(s.pushUrl)                 // 设了地址就主动推给电脑
                 // 数值微调立刻生效（下一次采样就用新的）
@@ -268,10 +302,14 @@ class EventController(
                         compareMethod = s.compareMethod,
                         faceRecognition = s.faceRecognition,
                         speakerRecognition = s.speakerRecognition,
+                        powerGuardEnabled = s.powerGuardEnabled,
+                        powerGuardMode = s.powerGuardMode,
+                        tempGuardEnabled = s.tempGuardEnabled,
                         tuning = s.tuning,
                         keepScreenOn = s.keepScreenOn,
                         videoTargetWidth = s.videoTargetWidth,
                         videoTargetHeight = s.videoTargetHeight,
+                        cameraId = s.cameraId,
                         storageLimitMb = s.storageLimitMb,
                         monitorSegmentSec = s.monitorSegmentSec,
                         recordAudio = s.recordAudio,
@@ -305,6 +343,11 @@ class EventController(
     }
 
     fun start() {
+        // 电量守护暂停期间拒绝任何手动/间接启动（界面层也会拦截并提示）
+        powerGuardPauseReason()?.let { reason ->
+            _ui.update { it.copy(noticeMessage = "电量守护已暂停（${reason.text}），暂时不能开始采集") }
+            return
+        }
         backgroundWatchAllowed = true
         if (_ui.value.cameraRestarting) return
         // 直播中也可以启动值守 / 录制：相机现在会把「实时分析」跟「采样 / 录像」并行绑上，
@@ -487,7 +530,10 @@ class EventController(
      * 启动采样循环。切换分辨率时返回初始化信号，让设置流程能准确知道
      * 相机何时重建完成、按钮何时可以恢复。
      */
-    private fun startSampling(showRestartingStatus: Boolean): CompletableDeferred<Result<Unit>>? {
+    private fun startSampling(
+        showRestartingStatus: Boolean,
+        restartingText: String? = null
+    ): CompletableDeferred<Result<Unit>>? {
         if (sampleJob?.isActive == true) return null
         val startedSignal = CompletableDeferred<Result<Unit>>()
         running = true
@@ -498,11 +544,12 @@ class EventController(
                     it.copy(
                         state = RecorderState.INITIALIZING,
                         statusText = if (showRestartingStatus) {
-                            "相机正在按新分辨率重启，请稍候\u2026"
+                            restartingText ?: "相机正在按新分辨率重启，请稍候\u2026"
                         } else {
                             "正在初始化相机"
                         },
                         cameraRestarting = showRestartingStatus,
+                        cameraSwitchMessage = if (restartingText != null) it.cameraSwitchMessage else null,
                         errorMessage = null,
                         noticeMessage = null,
                         needsRestart = false,
@@ -530,6 +577,8 @@ class EventController(
                             statusText = "相机初始化失败",
                             errorMessage = "相机打不开：$reason\n请检查是否被其他应用占用，然后点「重试」。",
                             resolutionFallbackMessage = null,
+                            cameraFallbackMessage = null,
+                            cameraSwitchMessage = null,
                             cameraRestarting = false
                         )
                     }
@@ -541,6 +590,7 @@ class EventController(
                 _ui.update {
                     it.copy(
                         resolutionFallbackMessage = camera.resolutionFallbackMessage,
+                        cameraFallbackMessage = camera.cameraFallbackMessage,
                         cameraRestarting = if (showRestartingStatus) it.cameraRestarting else false
                     )
                 }
@@ -599,6 +649,17 @@ class EventController(
         }
         return startedSignal
     }
+    /** 把当前帧压成 JPEG 交给 AI 分析器（异步，不阻塞采样）。 */
+    private fun dispatchBitmapToAi(bitmap: android.graphics.Bitmap) {
+        val jpeg = runCatching {
+            java.io.ByteArrayOutputStream().use { bos ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, bos)
+                bos.toByteArray()
+            }
+        }.getOrNull()
+        if (jpeg != null) dispatchAiAnalysis(jpeg, System.currentTimeMillis())
+    }
+
     /**
      * 把一帧画面交给已注册的分析器（目前没有注册任何实现时不会被调用）。
      * 结果只做展示与日志，不阻塞采样，也不影响是否录像。
@@ -740,21 +801,27 @@ class EventController(
         _ui.update { it.copy(state = RecorderState.COMPARING, statusText = "比对中") }
 
         val bitmap = cameraMutex.withLock { camera.captureBitmap() } ?: return false
-        // 注册了 AI 分析器、且总开关打开时，把这一帧送出去（异步，不拖慢采样）
-        if (currentSettings.aiEnabled && AiRegistry.isAvailable()) {
-            val jpeg = runCatching {
-                java.io.ByteArrayOutputStream().use { bos ->
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, bos)
-                    bos.toByteArray()
-                }
-            }.getOrNull()
-            if (jpeg != null) dispatchAiAnalysis(jpeg, System.currentTimeMillis())
-        }
         val signature = ImageComparator.fromBitmap(bitmap)
-        bitmap.recycle()
-
         val previous = referenceSignature
         val similarity = if (previous == null) null else ImageComparator.similarity(previous, signature)
+        val threshold = currentSettings.similarityThreshold.toDouble()
+        // 注册了 AI 分析器、且总开关打开时，把这一帧送出去（异步，不拖慢采样）。
+        // 自动档未插电降档时先做画面比较：没变化就跳过本次 AI 分析，有变化照常。
+        if (currentSettings.aiEnabled && AiRegistry.isAvailable()) {
+            val downgraded = (context.applicationContext as? MuApplication)?.powerGuard?.isDowngraded() == true
+            val changed = previous == null || similarity == null || similarity < threshold
+            if (downgraded) {
+                if (changed) {
+                    Log.i(TAG, "降档：有变化，照常分析")
+                    dispatchBitmapToAi(bitmap)
+                } else {
+                    Log.i(TAG, "降档：未变化，跳过 AI 分析")
+                }
+            } else {
+                dispatchBitmapToAi(bitmap)
+            }
+        }
+        bitmap.recycle()
         _ui.update {
             it.copy(
                 similarityPercent = similarity,
@@ -769,7 +836,6 @@ class EventController(
         )
 
         val now = SystemClock.elapsedRealtime()
-        val threshold = currentSettings.similarityThreshold.toDouble()
         val pixelSaysChange = previous != null && similarity != null &&
             similarity < threshold && now >= cooldownUntilElapsed
 
@@ -832,12 +898,18 @@ class EventController(
     }
 
     fun recordNow() {
+        powerGuardPauseReason()?.let { reason ->
+            _ui.update { it.copy(noticeMessage = "电量守护已暂停（${reason.text}），暂时不能录像") }
+            return
+        }
         // 直播中也能直接录：相机已支持分析与录像并行绑定（不支持时自动退回）
         if (_ui.value.liveActive) {
             Log.i(TAG, "直播中点即时录像：录像用例与实时分析并行绑定")
         }
         if (_ui.value.cameraRestarting) {
-            _ui.update { it.copy(noticeMessage = "相机正在按新分辨率重启，请稍候\u2026") }
+            _ui.update {
+                it.copy(noticeMessage = it.cameraSwitchMessage ?: "相机正在按新分辨率重启，请稍候\u2026")
+            }
             return
         }
         val state = _ui.value.state
@@ -1025,6 +1097,251 @@ class EventController(
     }
 
     /**
+     * 持久化摄像头选择；正在采样/值守时按新镜头完整重启相机。
+     * 拒绝条件在拿锁后再判一次，防止「点切换的同时开始录像」竞态。
+     */
+    fun setCamera(cameraId: String) {
+        scope.launch {
+            val requested = cameraId.trim()
+            cameraTargetChangeMutex.withLock {
+                val currentUi = _ui.value
+                if (currentUi.cameraRestarting || currentUi.state == RecorderState.RECORDING ||
+                    currentUi.monitorActive || currentUi.liveActive
+                ) {
+                    val message = if (currentUi.liveActive) {
+                        "监控直播中不能切换摄像头，请先关闭直播"
+                    } else {
+                        "录制/监控中不能切换摄像头，请先停止录制"
+                    }
+                    _ui.update { it.copy(noticeMessage = message, cameraSwitchMessage = null) }
+                    return@withLock
+                }
+
+                val originalId = currentSettings.cameraId.ifBlank { currentUi.cameraId }.trim()
+                var targetId = requested
+                var invalidRequested = false
+                if (targetId.isNotEmpty()) {
+                    val known = withContext(Dispatchers.IO) {
+                        runCatching { CameraCatalog.enumerate(context).any { it.id == targetId } }
+                            .getOrDefault(false)
+                    }
+                    if (!known) {
+                        targetId = ""
+                        invalidRequested = true
+                    }
+                }
+
+                val generation = stopGeneration
+                val shouldRestart = running
+
+                val persisted = runCatching {
+                    appSettings.setCameraId(targetId)
+                    appSettings.settings.first()
+                }
+                val latest = persisted.getOrElse {
+                    Log.w(TAG, "保存摄像头选择失败", it)
+                    currentSettings.copy(cameraId = targetId)
+                }
+                currentSettings = latest
+                _ui.update {
+                    it.copy(
+                        cameraId = latest.cameraId,
+                        cameraFallbackMessage = if (shouldRestart) it.cameraFallbackMessage else null,
+                        noticeMessage = if (invalidRequested) {
+                            "所选摄像头不可用，已回退到默认后置主摄"
+                        } else {
+                            it.noticeMessage
+                        }
+                    )
+                }
+
+                if (!shouldRestart) {
+                    cameraMutex.withLock {
+                        camera.setCameraId(targetId)
+                        camera.resetForCameraChange()
+                    }
+                    _ui.update {
+                        it.copy(
+                            cameraRestarting = false,
+                            cameraSwitchMessage = null,
+                            cameraFallbackMessage = null,
+                            resolutionFallbackMessage = null
+                        )
+                    }
+                    if (attachActive) {
+                        // 换镜头后画面跟着变：丢掉旧分析绑定，按新镜头重新 ensure（已持 cameraTargetChangeMutex）
+                        liveSnapshotSource.stop()
+                        ensureAttachCameraLocked()
+                            .onFailure { Log.w(TAG, "切换摄像头后重启 USB 外接相机失败", it) }
+                    }
+                    return@withLock
+                }
+
+                if (targetId == originalId) {
+                    cameraMutex.withLock { camera.setCameraId(targetId) }
+                    _ui.update { it.copy(cameraRestarting = false, cameraSwitchMessage = null) }
+                    return@withLock
+                }
+
+                if (shouldRestart) {
+                    _ui.update {
+                        it.copy(
+                            cameraRestarting = true,
+                            cameraSwitchMessage = "相机正在切换摄像头，请稍候\u2026",
+                            state = RecorderState.INITIALIZING,
+                            statusText = "相机正在切换摄像头，请稍候\u2026",
+                            countdownMs = 0L,
+                            resolutionFallbackMessage = null,
+                            cameraFallbackMessage = null,
+                            errorMessage = null
+                        )
+                    }
+                }
+
+                if (generation != stopGeneration) {
+                    _ui.update { it.copy(cameraRestarting = false, cameraSwitchMessage = null) }
+                    return@withLock
+                }
+
+                val switched = rebindCameraAfterSwitch(
+                    cameraId = targetId,
+                    restartingText = "相机正在切换摄像头，请稍候\u2026",
+                    expectedGeneration = generation
+                )
+                if (generation != stopGeneration) {
+                    _ui.update { it.copy(cameraRestarting = false, cameraSwitchMessage = null) }
+                    return@withLock
+                }
+
+                if (switched.isSuccess) {
+                    _ui.update {
+                        it.copy(
+                            cameraRestarting = false,
+                            cameraSwitchMessage = null,
+                            cameraId = targetId,
+                            cameraFallbackMessage = camera.cameraFallbackMessage,
+                            resolutionFallbackMessage = camera.resolutionFallbackMessage
+                        )
+                    }
+                    if (attachActive) {
+                        liveSnapshotSource.stop()
+                        ensureAttachCameraLocked()
+                            .onFailure { Log.w(TAG, "切换摄像头后重启 USB 外接相机失败", it) }
+                    }
+                    showRestartNotice("已切换摄像头")
+                    return@withLock
+                }
+
+                val reason = switched.exceptionOrNull()?.message ?: "未知原因"
+                Log.w(TAG, "切换摄像头失败，回滚原摄像头", switched.exceptionOrNull())
+                val rollbackPersist = runCatching {
+                    appSettings.setCameraId(originalId)
+                    appSettings.settings.first()
+                }
+                val rollbackSettings = rollbackPersist.getOrElse {
+                    currentSettings.copy(cameraId = originalId)
+                }
+                currentSettings = rollbackSettings
+                _ui.update {
+                    it.copy(
+                        cameraId = rollbackSettings.cameraId,
+                        cameraRestarting = true,
+                        cameraSwitchMessage = "正在恢复原摄像头，请稍候\u2026",
+                        state = RecorderState.INITIALIZING,
+                        statusText = "正在恢复原摄像头，请稍候\u2026",
+                        countdownMs = 0L,
+                        resolutionFallbackMessage = null,
+                        cameraFallbackMessage = null
+                    )
+                }
+                if (generation != stopGeneration) {
+                    _ui.update { it.copy(cameraRestarting = false, cameraSwitchMessage = null) }
+                    return@withLock
+                }
+                val fallback = rebindCameraAfterSwitch(
+                    cameraId = originalId,
+                    restartingText = "正在恢复原摄像头，请稍候\u2026",
+                    expectedGeneration = generation
+                )
+                if (generation != stopGeneration) {
+                    _ui.update { it.copy(cameraRestarting = false, cameraSwitchMessage = null) }
+                    return@withLock
+                }
+                if (fallback.isSuccess) {
+                    _ui.update {
+                        it.copy(
+                            cameraRestarting = false,
+                            cameraSwitchMessage = null,
+                            cameraId = originalId,
+                            cameraFallbackMessage = camera.cameraFallbackMessage,
+                            resolutionFallbackMessage = camera.resolutionFallbackMessage,
+                            noticeMessage = "切换摄像头失败（$reason），已恢复原摄像头"
+                        )
+                    }
+                    if (attachActive) {
+                        liveSnapshotSource.stop()
+                        ensureAttachCameraLocked()
+                            .onFailure { Log.w(TAG, "回滚摄像头后重启 USB 外接相机失败", it) }
+                    }
+                } else {
+                    val fallbackReason = fallback.exceptionOrNull()?.message ?: "未知原因"
+                    Log.e(TAG, "回滚原摄像头仍失败", fallback.exceptionOrNull())
+                    _ui.update {
+                        it.copy(
+                            cameraRestarting = false,
+                            cameraSwitchMessage = null,
+                            state = RecorderState.ERROR,
+                            statusText = "切换摄像头失败",
+                            errorMessage = "相机打不开：$fallbackReason\n请检查是否被其他应用占用，然后点「重试」。"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 切镜头用：停采样/手动录像/预录，释放旧相机，把新 id 交给 CameraController 并清缓存，
+     * 再按新镜头重启采样。返回结果由调用方决定是否回滚。
+     */
+    private suspend fun rebindCameraAfterSwitch(
+        cameraId: String,
+        restartingText: String,
+        expectedGeneration: Long
+    ): Result<Unit> {
+        val oldSampleJob = sampleJob
+        sampleJob = null
+        oldSampleJob?.cancel()
+        oldSampleJob?.join()
+
+        val oldManualJob = manualRecordingJob
+        manualRecordingJob = null
+        oldManualJob?.cancel()
+        oldManualJob?.join()
+
+        nextSampleElapsed = 0L
+        runCatching { prerollRecorder.stopAndClear() }
+            .onFailure { Log.w(TAG, "切换摄像头前停止预录失败", it) }
+        recordingMutex.withLock {
+            cameraMutex.withLock {
+                camera.release()
+                camera.setCameraId(cameraId)
+                camera.resetForCameraChange()
+            }
+        }
+        referenceSignature = null
+        _ui.update { it.copy(countdownMs = 0L, cooldownRemainingMs = 0L) }
+        if (expectedGeneration != stopGeneration) {
+            return Result.failure(CancellationException("用户已停止采样"))
+        }
+        val started = startSampling(
+            showRestartingStatus = true,
+            restartingText = restartingText
+        ) ?: return Result.failure(IllegalStateException("相机重启状态异常，请重试"))
+        return started.await()
+    }
+
+    /**
      * 停掉旧采样循环和录像，释放相机后按目标分辨率重建，并等待相机真正就绪。
      * 返回成功前按钮保持禁用，避免用户点击落到旧相机实例上。
      */
@@ -1104,7 +1421,7 @@ class EventController(
     private suspend fun resolveRecordingTarget(width: Int, height: Int): Pair<Int, Int> =
         withContext(Dispatchers.IO) {
             runCatching {
-                CameraResolutionCatalog.recordingTargetFor(context, width, height)
+                CameraResolutionCatalog.recordingTargetFor(context, width, height, currentSettings.cameraId)
             }.getOrDefault(width to height)
         }
 
@@ -1119,7 +1436,9 @@ class EventController(
         // 相机正忙/已释放时 probe 可能返回空，此时用"原生档白名单"兜底，避免误判成"不需要压缩"
         val knownNative = setOf(3840 to 2160, 1920 to 1080, 1280 to 720, 720 to 480)
         val nativeSizes = runCatching {
-            CameraResolutionCatalog.probe(context).map { it.width to it.height }.toSet()
+            CameraResolutionCatalog.probe(context, currentSettings.cameraId)
+                .map { it.width to it.height }
+                .toSet()
         }.getOrNull().orEmpty()
         val effectiveNative = if (nativeSizes.isEmpty()) knownNative else nativeSizes
         return if ((width to height) in effectiveNative) null else (width to height)
@@ -1626,6 +1945,12 @@ class EventController(
      * 然后独占相机绑定 ImageAnalysis；关闭后只释放直播用例，不自动恢复采样。
      */
     fun toggleLive(enabled: Boolean) {
+        if (enabled) {
+            powerGuardPauseReason()?.let { reason ->
+                _ui.update { it.copy(noticeMessage = "电量守护已暂停（${reason.text}），暂时不能开启直播") }
+                return
+            }
+        }
         // 只开「实时查看」而没点守候时，也要允许熄屏继续：否则锁屏就会被当成"切后台"而停掉
         backgroundWatchAllowed = enabled
         liveToggleJob?.cancel()
@@ -1649,8 +1974,189 @@ class EventController(
     fun isBackgroundWatchActive(): Boolean =
         backgroundWatchAllowed && (running || _ui.value.liveActive || monitorActive)
 
+    /** 当前是否真的在跑采样 / 变化才录 / 只听（供 PowerGuard 判断要暂停/恢复什么）。 */
+    fun isSamplingActive(): Boolean =
+        running || sampleJob?.isActive == true ||
+            audioOnlyRecorder.isRecording() || audioSegmentJob?.isActive == true
+
+    /** 电量守护当前是否暂停；返回暂停原因（否则 null）。 */
+    private fun powerGuardPauseReason(): com.example.visualrecorder.power.PauseReason? {
+        val guard = (context.applicationContext as? MuApplication)?.powerGuard ?: return null
+        return if (guard.isPaused()) guard.snapshot.value.pauseReason else null
+    }
+
     /** 共享服务通过这个入口取最新 JPEG；未直播或尚未收到帧时返回 null。 */
     fun latestLiveFrame(): ByteArray? = liveSnapshotSource.latestJpeg()
+
+    // ---------------- USB 外接（给电脑当麦克风/摄像头；仅回环 8935） ----------------
+
+    /** AttachServer 取最新外接画面（与监控直播共用唯一 liveSnapshotSource 实例）。 */
+    override fun latestAttachFrame(): ByteArray? = liveSnapshotSource.latestJpeg()
+
+    override fun attachActiveFlag(): Boolean = attachActive
+
+    override fun attachCameraId(): String = currentSettings.cameraId
+
+    /** 服务启动失败（缺权限 / 锁屏 / 后台限制）时由 MuApplication 回调：清状态并提示中文错误。 */
+    override fun onUsbAttachFailure(message: String) {
+        attachActive = false
+        (context.applicationContext as? MuApplication)?.let { app ->
+            app.usbAttachActive.set(false)
+            app.usbAttachError = message
+            runCatching { app.attachServer.stop() }
+        }
+        _ui.update {
+            it.copy(
+                usbAttachActive = false,
+                usbAttachError = message,
+                noticeMessage = message
+            )
+        }
+        onUsbAttachMessage?.invoke(message)
+    }
+
+    /**
+     * 开启/关闭「USB 外接（给电脑当麦克风/摄像头）」；不落盘，App 重启不自动开。
+     *
+     * 开：检查 RECORD_AUDIO（缺则回调发起权限请求并返回中文错误，不置 active）→ backgroundWatchAllowed=true →
+     *     attachActive=true → 起 AttachService（FGS 9202，通知带停止按钮）→ 起 AttachServer（127.0.0.1:8935）
+     *     → 尝试按需绑定相机（失败不阻塞开启，hello 会如实报告 camera.available=false + 中文错误）。
+     * 关：attachActive=false → ui=false → 条件停 liveSnapshotSource / LiveAudioSource → 停服务与 8935。
+     */
+    override suspend fun setUsbAttach(on: Boolean): Result<Unit> {
+        val app = context.applicationContext as? MuApplication
+        if (!on) {
+            attachActive = false
+            app?.usbAttachActive?.set(false)
+            app?.let {
+                it.usbAttachStopCount = it.usbAttachStopCount + 1
+                it.usbAttachError = null
+            }
+            _ui.update { it.copy(usbAttachActive = false, usbAttachError = null) }
+            val ui = _ui.value
+            // 仅在直播没在用、也没采样/监控时才停唯一 liveSnapshotSource
+            if (!ui.liveActive && !running && !monitorActive) {
+                liveSnapshotSource.stop()
+            }
+            // 仅当共享服务没在跑且没有其它订阅者时才真正停麦
+            if (app != null && !app.shareServer.isRunning && LiveAudioSource.subscriberCount() == 0) {
+                LiveAudioSource.stop()
+            }
+            app?.attachServer?.stop()
+            AttachService.stop(context)
+            return Result.success(Unit)
+        }
+
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            val message = "未授予麦克风权限"
+            _ui.update { it.copy(usbAttachActive = false, usbAttachError = message) }
+            app?.usbAttachError = message
+            val request = onRequestUsbAttachAudioPermission
+            if (request != null) {
+                withContext(Dispatchers.Main.immediate) {
+                    runCatching { request() }
+                }
+            }
+            return Result.failure(IllegalStateException(message))
+        }
+
+        // 开启（幂等）：状态先置进程级，再起服务与 8935
+        backgroundWatchAllowed = true
+        attachActive = true
+        app?.usbAttachActive?.set(true)
+        app?.let {
+            it.usbAttachError = null
+            it.usbAttachStartCount = it.usbAttachStartCount + 1
+        }
+        _ui.update { it.copy(usbAttachActive = true, usbAttachError = null) }
+
+        val service = AttachService.start(context)
+        if (service.isFailure) {
+            val message = "USB 外接服务启动失败：${service.exceptionOrNull()?.message ?: "未知原因"}"
+            attachActive = false
+            app?.usbAttachActive?.set(false)
+            app?.usbAttachError = message
+            _ui.update {
+                it.copy(usbAttachActive = false, usbAttachError = message, noticeMessage = message)
+            }
+            onUsbAttachMessage?.invoke(message)
+            return Result.failure(IllegalStateException(message))
+        }
+
+        if (app != null) {
+            val started = app.attachServer.start()
+            if (started.isFailure) {
+                val message = started.exceptionOrNull()?.message ?: "USB 外接端口 8935 启动失败"
+                attachActive = false
+                app.usbAttachActive.set(false)
+                app.usbAttachError = message
+                _ui.update {
+                    it.copy(usbAttachActive = false, usbAttachError = message, noticeMessage = message)
+                }
+                AttachService.stop(context)
+                onUsbAttachMessage?.invoke(message)
+                return Result.failure(IllegalStateException(message))
+            }
+        }
+
+        // 相机按需绑定：失败不阻塞外接开启（录制占用等由 hello / 相机请求如实返回中文错误）
+        runCatching { ensureAttachCamera() }
+            .onFailure { Log.w(TAG, "USB 外接开启后首绑相机失败（将由相机请求重试）", it) }
+        return Result.success(Unit)
+    }
+
+    /**
+     * 按需确保外接相机在出帧（幂等）：
+     *  - 已 running（含直播在用的同一实例）→ 成功；
+     *  - 录制占用 / 正在切镜头 / 监控中 → 失败「手机正在录制/值守，相机被占用」；
+     *  - 否则用唯一 liveSnapshotSource 绑定当前选中镜头；不写 liveActive/statusText、不发直播通知。
+     */
+    override suspend fun ensureAttachCamera(): Result<Unit> =
+        cameraTargetChangeMutex.withLock { ensureAttachCameraLocked() }
+
+    /** 调用方必须已持 cameraTargetChangeMutex（setCamera 内部复用它，避免重入死锁）。 */
+    private suspend fun ensureAttachCameraLocked(): Result<Unit> {
+        if (liveSnapshotSource.isRunning()) return Result.success(Unit)
+        if (!attachActive) {
+            return Result.failure(IllegalStateException("手机界面已关闭"))
+        }
+        val ui = _ui.value
+        if (ui.cameraRestarting) {
+            return Result.failure(IllegalStateException("相机正在切换，请稍候"))
+        }
+        if (ui.state == RecorderState.RECORDING || monitorActive) {
+            return Result.failure(IllegalStateException("手机正在录制/值守，相机被占用"))
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return Result.failure(IllegalStateException("未授予相机权限"))
+        }
+        if (!recordingMutex.tryLock()) {
+            return Result.failure(IllegalStateException("手机正在录制/值守，相机被占用"))
+        }
+        return try {
+            // 拿锁后再判一次，防止「点外接的同时开始录像」竞态
+            val latest = _ui.value
+            if (latest.cameraRestarting || latest.state == RecorderState.RECORDING || monitorActive) {
+                Result.failure(IllegalStateException("手机正在录制/值守，相机被占用"))
+            } else {
+                runCatching {
+                    liveSnapshotSource.start(context, lifecycleOwner, camera, currentSettings.cameraId)
+                }.fold(
+                    onSuccess = { Result.success(Unit) },
+                    onFailure = { t ->
+                        Log.w(TAG, "USB 外接相机启动失败", t)
+                        Result.failure(IllegalStateException("相机启动失败：${t.message ?: "未知错误"}", t))
+                    }
+                )
+            }
+        } finally {
+            recordingMutex.unlock()
+        }
+    }
 
     private suspend fun startLiveLocked() {
         _ui.update {
@@ -1690,7 +2196,7 @@ class EventController(
             }
             referenceSignature = null
             liveSnapshotSource.stop()
-            liveSnapshotSource.start(context, lifecycleOwner, camera)
+            liveSnapshotSource.start(context, lifecycleOwner, camera, currentSettings.cameraId)
             _ui.update {
                 it.copy(
                     liveActive = true,
@@ -1792,8 +2298,8 @@ class EventController(
     fun onHostStopped() {
         // 值守期间（用户点了「开始值守」或「监控直播」）不因为切后台/锁屏就停：
         // 相机绑在 Application 上，进程由前台服务保活，继续采样/录像。
-        if (backgroundWatchAllowed && (running || _ui.value.liveActive || monitorActive)) {
-            Log.i(TAG, "宿主进入后台，但值守中：保持采样不中断")
+        if (backgroundWatchAllowed && (running || _ui.value.liveActive || monitorActive || attachActive)) {
+            Log.i(TAG, "宿主进入后台，但值守/直播/USB 外接中：保持相机与麦克风不中断")
             return
         }
         stopGeneration++
@@ -1856,6 +2362,10 @@ class EventController(
     /** 监控模式：循环调用已经验证过的录制流程，按段保存；停止后把本批次拼接成一条。 */
     fun startMonitor(segmentSeconds: Int = 60) {
         Log.i(TAG, "startMonitor called, segmentSeconds=$segmentSeconds")
+        powerGuardPauseReason()?.let { reason ->
+            _ui.update { it.copy(noticeMessage = "电量守护已暂停（${reason.text}），暂时不能开始录制") }
+            return
+        }
         if (MonitorState.active) return
         MonitorState.begin(null)
         monitorSegmentSeconds = segmentSeconds

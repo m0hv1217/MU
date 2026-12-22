@@ -47,17 +47,21 @@ data class CameraCapability(
 
 object DeviceCapabilitiesProbe {
 
-    /** 主摄（优先后置）能录的原生尺寸，按面积从大到小，已去重。 */
-    fun primaryNativeSizes(context: Context): List<Size> {
+    /** 所选摄像头（空或找不到时退回后置优先）能录的原生尺寸，按面积从大到小，已去重。 */
+    fun primaryNativeSizes(context: Context, cameraId: String = ""): List<Size> {
         val manager = context.applicationContext
             .getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return emptyList()
-        val characteristics = manager.cameraIdList.mapNotNull { id ->
-            runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+        val entries = manager.cameraIdList.mapNotNull { id ->
+            runCatching { id to manager.getCameraCharacteristics(id) }.getOrNull()
         }
-        if (characteristics.isEmpty()) return emptyList()
-        val primary = characteristics.firstOrNull {
-            it.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: characteristics.first()
+        if (entries.isEmpty()) return emptyList()
+        val primary = (if (cameraId.isNotBlank()) {
+            entries.firstOrNull { it.first == cameraId }?.second
+        } else {
+            null
+        }) ?: entries.firstOrNull { (_, ch) ->
+            ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }?.second ?: entries.first().second
         return primary.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(MediaRecorder::class.java)
             ?.toList()
@@ -67,13 +71,13 @@ object DeviceCapabilitiesProbe {
             .sortedByDescending { it.width.toLong() * it.height }
     }
 
-    fun collect(context: Context): DeviceCapabilities {
+    fun collect(context: Context, cameraId: String = ""): DeviceCapabilities {
         val app = context.applicationContext
         val cameras = runCatching { readCameras(app) }.getOrDefault(emptyList())
         val sensors = runCatching { readSensors(app) }.getOrDefault(emptyList())
         val hasMic = app.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)
         val tiers = runCatching {
-            CameraResolutionCatalog.probe(app).map { it.tierLabel.ifBlank { "${it.width}×${it.height}" } }
+            CameraResolutionCatalog.probe(app, cameraId).map { it.tierLabel.ifBlank { "${it.width}×${it.height}" } }
         }.getOrDefault(emptyList())
         return DeviceCapabilities(
             cameras = cameras,

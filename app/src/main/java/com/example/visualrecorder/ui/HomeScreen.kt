@@ -77,8 +77,11 @@ fun HomeScreen(
     onOpenEvents: () -> Unit,
     onOpenShare: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenHive: () -> Unit = {},
     onToggleMonitor: (Boolean) -> Unit = {},
-    onOpenAi: () -> Unit = {}
+    onOpenAi: () -> Unit = {},
+    onOpenStreamTest: () -> Unit = {},
+    onOpenScreenBoard: () -> Unit = {}
 ) {
     val fullRunning = ui.monitorActive
     // 注意：全程录进行中时 state 也是 RECORDING，所以必须排除 monitorActive，
@@ -103,7 +106,10 @@ fun HomeScreen(
         onOpenEvents = onOpenEvents,
         onOpenShare = onOpenShare,
         onOpenSettings = onOpenSettings,
-        onOpenAi = onOpenAi
+        onOpenHive = onOpenHive,
+        onOpenAi = onOpenAi,
+        onOpenStreamTest = onOpenStreamTest,
+        onOpenScreenBoard = onOpenScreenBoard
     )
 
     Column(
@@ -647,7 +653,10 @@ private fun buildSections(
     onOpenEvents: () -> Unit,
     onOpenShare: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenAi: () -> Unit = {}
+    onOpenHive: () -> Unit = {},
+    onOpenAi: () -> Unit = {},
+    onOpenStreamTest: () -> Unit = {},
+    onOpenScreenBoard: () -> Unit = {}
 ): List<HomeSection> {
     val modeText = when (ui.captureMode) {
         CaptureMode.VISION_ONLY -> "只看"
@@ -681,12 +690,34 @@ private fun buildSections(
                     onOpen = onOpenShare
                 ),
                 HomeModule(
+                    id = "hive",
+                    icon = "🐝",
+                    title = "蜂群网络",
+                    subtitle = "局域网发现 · 配对 · 签名声明",
+                    onOpen = onOpenHive
+                ),
+                HomeModule(
+                    id = "screenboard",
+                    icon = "📺",
+                    title = "提示屏",
+                    subtitle = "电脑发一句话 · 手机大字显示（无线）",
+                    onOpen = onOpenScreenBoard
+                ),
+                HomeModule(
                     id = "push",
                     icon = "📤",
                     title = "推送电脑",
                     subtitle = if (ui.pushUrl.isBlank()) "没设置 · 结论只留在手机" else "已设置 · 录完自动送",
                     badge = if (ui.pushUrl.isBlank()) null else "开",
                     onOpen = onOpenSettings
+                ),
+                HomeModule(
+                    id = "streamtest",
+                    icon = "🧪",
+                    title = "推流测试",
+                    subtitle = "拍照/录像/录音 + USB/局域网/蓝牙/本地 推流探测",
+                    enabled = true,
+                    onOpen = onOpenStreamTest
                 )
             )
         ),

@@ -86,10 +86,12 @@ object Discovery {
     private fun loop() {
         var sock: DatagramSocket? = null
         try {
-            sock = DatagramSocket(DISCOVERY_PORT).apply {
+            // 与蜂群 HiveDiscovery 共存于 8931：必须先 reuseAddress=true 再 bind
+            sock = DatagramSocket(null as java.net.SocketAddress?).apply {
+                reuseAddress = true
                 broadcast = true
                 soTimeout = RECV_TIMEOUT_MS
-                reuseAddress = true
+                bind(java.net.InetSocketAddress(DISCOVERY_PORT))
             }
             socket = sock
         } catch (t: Throwable) {

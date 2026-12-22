@@ -8,8 +8,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import com.example.visualrecorder.MainActivity
+import com.example.visualrecorder.service.AttachService
 
 /**
  * 通知小工具：只在系统允许时发通知，任何失败都静默（不能因为通知把功能弄坏）。
@@ -22,9 +24,16 @@ object Notifier {
 
     const val CHANNEL_EVENTS = "mu_events"
     const val CHANNEL_ONGOING = "mu_ongoing"
+    const val CHANNEL_ATTACH = "mu_attach"
 
     private const val ID_ONGOING = 9001
     private var nextEventId = 9100
+
+    /** 电量守护暂停原因通知的固定 ID（避开 9001 值守 / 9200 前台服务 / 9100+ 一次性事件）。 */
+    const val ID_POWER_GUARD = 9201
+
+    /** USB 外接前台服务通知的固定 ID（9202；不复用 9001/9200/9201）。 */
+    const val ID_ATTACH = 9202
 
     fun ensureChannels(context: Context) {
         runCatching {
@@ -46,6 +55,16 @@ object Notifier {
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
                     description = "采样中 / 录像中 / 直播中的状态提示"
+                    setShowBadge(false)
+                }
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ATTACH,
+                    "USB 外接",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "USB 外接（给电脑当麦克风/摄像头）进行中的状态提示"
                     setShowBadge(false)
                 }
             )
@@ -100,6 +119,43 @@ object Notifier {
             .setContentIntent(contentIntent(context))
             .build()
 
+    /**
+     * USB 外接前台服务的常驻通知对象（ID 9202，含「停止外接」按钮）。
+     * 按钮走 PendingIntent.getService → AttachService.ACTION_STOP。
+     */
+    fun attachNotification(context: Context, title: String, text: String): Notification {
+        val stopIntent = Intent(context, AttachService::class.java).apply {
+            action = AttachService.ACTION_STOP
+        }
+        val stopPending = PendingIntent.getService(
+            context,
+            ID_ATTACH,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopAction = Notification.Action.Builder(
+            Icon.createWithResource(context, android.R.drawable.ic_media_pause),
+            "停止外接",
+            stopPending
+        ).build()
+        return Notification.Builder(context, CHANNEL_ATTACH)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(contentIntent(context))
+            .addAction(stopAction)
+            .build()
+    }
+
+    fun cancelAttach(context: Context) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(ID_ATTACH)
+        }
+    }
+
     /** 值守中的常驻提示（不可划掉）；同一 id 反复更新。 */
     fun notifyOngoing(context: Context, title: String, text: String) {
         if (!canPost(context)) return
@@ -122,6 +178,35 @@ object Notifier {
     fun cancelOngoing(context: Context) {
         runCatching {
             context.getSystemService(NotificationManager::class.java)?.cancel(ID_ONGOING)
+        }
+    }
+
+    /**
+     * 电量守护暂停原因通知（固定 ID，可反复更新/撤回）。
+     * 没有通知权限时不报错、返回 false；界面会同时显示暂停原因。
+     */
+    fun notifyGuard(context: Context, title: String, text: String): Boolean {
+        if (!canPost(context)) return false
+        return runCatching {
+            ensureChannels(context)
+            val notification = Notification.Builder(context, CHANNEL_EVENTS)
+                .setSmallIcon(android.R.drawable.stat_notify_more)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(contentIntent(context))
+                .build()
+            context.getSystemService(NotificationManager::class.java)
+                ?.notify(ID_POWER_GUARD, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun cancelGuard(context: Context) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(ID_POWER_GUARD)
         }
     }
 }

@@ -13,8 +13,8 @@ android {
         applicationId = "com.mumu.collector"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.2"
+        versionCode = 16
+        versionName = "2.14"
     }
 
     buildTypes {
@@ -91,4 +91,36 @@ tasks.register<JavaExec>("hostProtocolTest") {
     )
     mainClass.set("org.junit.runner.JUnitCore")
     args("com.example.visualrecorder.share.ShareHttpEngineTest")
+}
+
+// 电量守护纯策略自测：直接跑 main()，绕开本机 Gradle Test Worker。
+tasks.register<JavaExec>("powerGuardSelfTest") {
+    group = "verification"
+    description = "验证电量守护策略：电量回差、三档模式、43℃ 温度保护与 5 分钟复测"
+    dependsOn("compileDebugKotlin")
+    val mainClasses = layout.buildDirectory.dir("tmp/kotlin-classes/debug")
+    classpath = files(
+        mainClasses,
+        configurations.getByName("debugRuntimeClasspath").filter { file ->
+            file.name.startsWith("kotlin-stdlib")
+        }
+    )
+    mainClass.set("com.example.visualrecorder.power.PowerGuardPolicySelfTest")
+    jvmArgs("-Dfile.encoding=UTF-8")
+}
+
+// 蜂群 HiveLink 纯 JVM 自测：附录 F 向量、JCS 边界、声明/节点表、配对状态机、会话与重连。
+tasks.register<JavaExec>("hiveSelfTest") {
+    group = "verification"
+    description = "验证蜂群 HiveLink v0 底座：JCS 向量、签名声明、配对状态机、counter/caps 落盘与会话规则"
+    dependsOn("compileDebugKotlin")
+    val mainClasses = layout.buildDirectory.dir("tmp/kotlin-classes/debug")
+    classpath = files(
+        mainClasses,
+        configurations.getByName("debugRuntimeClasspath").filter { file ->
+            file.name.startsWith("kotlin-stdlib")
+        }
+    )
+    mainClass.set("com.example.visualrecorder.hive.HiveSelfTest")
+    jvmArgs("-Dfile.encoding=UTF-8")
 }

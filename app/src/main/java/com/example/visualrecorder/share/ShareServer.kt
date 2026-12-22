@@ -1,21 +1,21 @@
 package com.example.visualrecorder.share
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
-import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.FileObserver
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.util.Size
+import com.example.visualrecorder.MuApplication
 import com.example.visualrecorder.ai.ResultPusher
 import com.example.visualrecorder.data.EventStore
 import com.example.visualrecorder.data.NodeIdentityStore
+import com.example.visualrecorder.hive.android.HiveThumbs
+import com.example.visualrecorder.power.PowerGuard
 import com.example.visualrecorder.storage.StorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -23,7 +23,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -46,7 +45,6 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.roundToInt
 
 /** 服务端对外暴露的一条事件元数据，不包含本机私有文件路径。 */
 internal data class SharedEvent(
@@ -1281,9 +1279,6 @@ internal class ShareHttpEngine(
     }
 }
 
-private const val THUMBNAIL_WIDTH = 320
-private const val THUMBNAIL_JPEG_QUALITY = 80
-
 /** 删除索引中已不存在的文件名对应缓存；只碰 thumbs 目录下的 .jpg。 */
 private fun pruneThumbnailCacheDirectory(directory: File, activeFileNames: Set<String>) {
     val expected = activeFileNames.mapTo(HashSet()) { "${it}.jpg" }
@@ -1454,6 +1449,8 @@ class ShareServer(
             put("id", activeIdentityId)
             put("name", activeIdentityName)
             put("ts", System.currentTimeMillis())
+            // v2.3：旧字段一个不改，仅追加 battery（实时读，不缓存旧值）
+            put("battery", buildMuBatteryJson(appContext))
         }.toString()
     }
 
@@ -1486,7 +1483,15 @@ class ShareServer(
             startEventStoreObserver()
             val identity = identityStore.getOrCreate(defaultNodeName())
             val code = 100000 + SecureRandom().nextInt(900000)
-            val resolutions = probeCameraResolutions()
+            // 共享能力表的摄像头档位按「开启共享时选中的镜头」一次性探测；
+            // 共享开着时切换摄像头不会刷新档位，重开共享才刷新。
+            val cameraId = runCatching { appSettings.settings.first() }
+                .getOrNull()?.cameraId.orEmpty()
+            val resolutions = probeCameraResolutions(cameraId)
+            Log.i(
+                TAG,
+                "共享摄像头档位按启动时镜头（${cameraId.ifBlank { "默认后置" }}）一次性探测；切换摄像头后需重开共享刷新"
+            )
             // 共享服务未运行期间删除的事件不会触发 FileObserver；启动时先对账一次。
             val initialEventNames = eventStore.load()
                 .map { it.fileName }
@@ -1579,15 +1584,17 @@ class ShareServer(
         }
     }
 
-    fun stop() {
+    /**
+     * 停止共享服务。
+     * @param notifyStatus 是否由 stop() 自己上报一次 share:false；电量守护暂停时传 false，
+     *   由 PowerGuard 统一上报一次，避免同一暂停事件重复发两条 share:false。
+     */
+    fun stop(notifyStatus: Boolean = true) {
         val wasRunning = engine != null || currentInfo != null
         stopStatusTimer()
-        if (wasRunning) {
-            ResultPusher.pushStatus(org.json.JSONObject().apply {
-                put("t", "mu-status")
-                put("share", false)
-                put("ts", System.currentTimeMillis())
-            }.toString())
+        if (wasRunning && notifyStatus) {
+            // share:false 旧字段只有 t/share/ts，同样追加 battery
+            ResultPusher.pushStatus(buildMuNotSharingStatusJson(appContext))
         }
         currentInfo = null
         activePairingCode = null
@@ -1641,45 +1648,9 @@ class ShareServer(
         observer.startWatching()
     }
 
-    /** MediaMetadataRetriever 取首帧  等比缩放到宽 320（高补成偶数） JPEG 80。 */
-    private fun renderThumbnail(event: SharedEvent): ByteArray? {
-        val uri = runCatching { Uri.parse(event.token) }.getOrNull() ?: return null
-        var descriptor: ParcelFileDescriptor? = null
-        val retriever = MediaMetadataRetriever()
-        var frame: Bitmap? = null
-        var scaled: Bitmap? = null
-        return try {
-            descriptor = appContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
-            retriever.setDataSource(descriptor.fileDescriptor)
-            // 只取一帧：超过 1.5 秒的片子取第 1 秒（避开编码器预热帧），太短就取第 0 帧。
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull() ?: 0L
-            val grabUs = if (durationMs >= 1500L) 1_000_000L else 0L
-            frame = retriever.getFrameAtTime(grabUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return null
-            val source = frame ?: return null
-            if (source.width <= 0 || source.height <= 0) return null
-            var targetHeight = (source.height.toDouble() * THUMBNAIL_WIDTH / source.width).roundToInt()
-            if (targetHeight < 2) targetHeight = 2
-            if (targetHeight % 2 != 0) targetHeight += 1
-            scaled = Bitmap.createScaledBitmap(source, THUMBNAIL_WIDTH, targetHeight, true)
-            ByteArrayOutputStream().use { output ->
-                if (!scaled!!.compress(Bitmap.CompressFormat.JPEG, THUMBNAIL_JPEG_QUALITY, output)) {
-                    null
-                } else {
-                    output.toByteArray()
-                }
-            }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            if (scaled != null && scaled !== frame) runCatching { scaled?.recycle() }
-            runCatching { frame?.recycle() }
-            runCatching { retriever.release() }
-            runCatching { descriptor?.close() }
-        }
-    }
+    /** 缩略图统一由 HiveThumbs 生成（与蜂群 /ops 共用同一份 cacheDir/thumbs 缓存与 per-file 锁）。 */
+    private fun renderThumbnail(event: SharedEvent): ByteArray? =
+        HiveThumbs.renderThumb(appContext, event.token, event.fileName)
 
     /**
      * 共享页按钮走本机回环地址调用同一套 /api/v1/whitelist/clear 端点。
@@ -1730,18 +1701,22 @@ class ShareServer(
      *  SCALER_STREAM_CONFIGURATION_MAP  getOutputSizes(MediaRecorder)。
      * 任何一步拿不到就返回空列表（不伪造 1080p/720p 之类看起来正常的假数据）。
      */
-    private fun probeCameraResolutions(): List<CameraResolution> = runCatching {
+    private fun probeCameraResolutions(cameraId: String = ""): List<CameraResolution> = runCatching {
         val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             ?: return@runCatching emptyList<CameraResolution>()
-        val characteristics = manager.cameraIdList.mapNotNull { id ->
-            runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+        val entries = manager.cameraIdList.mapNotNull { id ->
+            runCatching { id to manager.getCameraCharacteristics(id) }.getOrNull()
         }
-        if (characteristics.isEmpty()) return@runCatching emptyList<CameraResolution>()
+        if (entries.isEmpty()) return@runCatching emptyList<CameraResolution>()
 
-        // 预览页用的是后摄，共享出去的分辨率也以后摄为准；没有后摄才退回第一颗。
-        val primary = characteristics.firstOrNull {
-            it.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: characteristics.first()
+        // 指定了 cameraId 就优先用那颗；空或找不到时退回原来的「后置优先、没有后摄取第一颗」逻辑。
+        val primary = (if (cameraId.isNotBlank()) {
+            entries.firstOrNull { it.first == cameraId }?.second
+        } else {
+            null
+        }) ?: entries.firstOrNull { (_, ch) ->
+            ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }?.second ?: entries.first().second
 
         val map = primary.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: return@runCatching emptyList<CameraResolution>()
@@ -1847,6 +1822,28 @@ class ShareServer(
         }.toString()
     }
 }
+
+/** 实时组装 /status 的 battery 对象：level(0-100 整数) / charging(布尔) / pause_reason(字符串或 null)。 */
+internal fun buildMuBatteryJson(context: Context): org.json.JSONObject {
+    val appContext = context.applicationContext
+    val reading = PowerGuard.readBattery(appContext) ?: PowerGuard.cachedBattery(appContext)
+    val reason = (appContext as? MuApplication)?.powerGuard
+        ?.snapshot?.value?.pauseReason?.text
+    return org.json.JSONObject().apply {
+        put("level", reading.level)
+        put("charging", reading.charging)
+        put("pause_reason", reason ?: org.json.JSONObject.NULL)
+    }
+}
+
+/** 共享关闭 / 电量守护暂停时的 /status 载荷：只保留旧字段 t/share/ts，再追加 battery。 */
+internal fun buildMuNotSharingStatusJson(context: Context): String =
+    org.json.JSONObject().apply {
+        put("t", "mu-status")
+        put("share", false)
+        put("ts", System.currentTimeMillis())
+        put("battery", buildMuBatteryJson(context))
+    }.toString()
 
 private val INDEX_HTML: String = """
 <!doctype html>

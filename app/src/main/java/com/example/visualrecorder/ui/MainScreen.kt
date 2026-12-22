@@ -1,5 +1,7 @@
 package com.example.visualrecorder.ui
 
+import com.example.visualrecorder.hive.HiveUiState
+
 import android.app.Activity
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -50,6 +52,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.visualrecorder.data.EventRecord
 import com.example.visualrecorder.event.RecorderState
 import com.example.visualrecorder.event.RecorderUiState
+import com.example.visualrecorder.power.PowerGuardSnapshot
 import com.example.visualrecorder.settings.RecorderSettings
 import com.example.visualrecorder.share.RemoteEvent
 import androidx.compose.material.icons.Icons
@@ -63,12 +66,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ButtonDefaults
 
-enum class AppScreen { MAIN, SETTINGS, EVENTS, SHARE, AI }
+enum class AppScreen { MAIN, SETTINGS, EVENTS, SHARE, AI, HIVE, STREAM_TEST, SCREEN_BOARD }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppRoot(
     ui: RecorderUiState,
+    effectiveKeepScreenOn: Boolean = ui.keepScreenOn,
     hasCameraPermission: Boolean,
     onRequestPermission: () -> Unit,
     onOpenSystemSettings: () -> Unit,
@@ -81,8 +85,14 @@ fun AppRoot(
     onRecordDurationChange: (Int) -> Unit,
     onThresholdChange: (Int) -> Unit,
     onKeepScreenOnChange: (Boolean) -> Unit,
+    onUsbAttachChange: (Boolean) -> Unit = {},
+    onPowerGuardEnabledChange: (Boolean) -> Unit = {},
+    onPowerGuardModeChange: (String) -> Unit = {},
+    onTempGuardEnabledChange: (Boolean) -> Unit = {},
+    powerGuard: PowerGuardSnapshot = PowerGuardSnapshot(),
     onRequestBatteryExemption: () -> Unit = {},
     onVideoTargetChange: (Int, Int) -> Unit,
+    onCameraChange: (String) -> Unit = {},
     onStorageLimitMbChange: (Int) -> Unit,
     onMonitorSegmentChange: (Int) -> Unit = {},
     onCompareMethodChange: (com.example.visualrecorder.settings.CompareMethod) -> Unit = {},
@@ -108,7 +118,24 @@ onPickModelFolder: () -> Unit = {},
     onToggleShareServer: (Boolean) -> Unit,
     onFetchRemoteShare: (String, String) -> Unit,
     onDownloadRemoteShare: (String, String, RemoteEvent) -> Unit,
-    onClearShareWhitelist: () -> Unit
+    onClearShareWhitelist: () -> Unit,
+    hiveState: HiveUiState = HiveUiState(),
+    onToggleHive: (Boolean) -> Unit = {},
+    onHiveNameChange: (String) -> Unit = {},
+    onOpenHivePairWindow: () -> Unit = {},
+    onCloseHivePairWindow: () -> Unit = {},
+    onConfirmHivePending: (String) -> Unit = {},
+    onDenyHivePending: (String) -> Unit = {},
+    onStartHivePair: (String?, String, String) -> Unit = { _, _, _ -> },
+    onConfirmHiveOutgoing: (String) -> Unit = {},
+    onDenyHiveOutgoing: (String) -> Unit = {},
+    onRevokeHiveTrust: (String) -> Unit = {},
+    onResetHiveIdentity: () -> Unit = {},
+    onHiveScreenOpen: () -> Unit = {},
+    onSetHiveAllowedOps: (String, List<String>) -> Unit = { _, _ -> },
+    onShowHiveCapsDetail: (String) -> Unit = {},
+    onClearHiveCapsDetail: () -> Unit = {},
+    onOpenHiveAccessLog: () -> Unit = {}
 ) {
     var screen by remember { mutableStateOf(AppScreen.MAIN) }
 
@@ -120,9 +147,12 @@ onPickModelFolder: () -> Unit = {},
     BackHandler(enabled = screen != AppScreen.MAIN) { navigateTo(AppScreen.MAIN) }
 
     val view = LocalView.current
-    DisposableEffect(ui.keepScreenOn) {
+    // 用 PowerGuard 的可观察有效值：自动档未插电（含 20–24% 回差期）不保持常亮，但不改用户保存的开关值；
+    // 提示屏页面期间强制常亮（退出后恢复原规则），旗标统一在这里管理。
+    val wantKeepScreenOn = effectiveKeepScreenOn || screen == AppScreen.SCREEN_BOARD
+    DisposableEffect(wantKeepScreenOn) {
         val window = (view.context as? Activity)?.window
-        if (ui.keepScreenOn) {
+        if (wantKeepScreenOn) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -134,6 +164,7 @@ onPickModelFolder: () -> Unit = {},
 
     Scaffold(
         topBar = {
+            if (screen != AppScreen.SCREEN_BOARD) {
             TopAppBar(
                 title = {
                     Text(
@@ -143,6 +174,9 @@ onPickModelFolder: () -> Unit = {},
                             AppScreen.EVENTS -> "录像库（${ui.events.size}）"
                             AppScreen.SHARE -> "局域网共享"
             AppScreen.AI -> "分析中心"
+                            AppScreen.HIVE -> "蜂群网络"
+                            AppScreen.STREAM_TEST -> "推流测试"
+                            AppScreen.SCREEN_BOARD -> "提示屏"
                         },
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold
@@ -165,6 +199,7 @@ onPickModelFolder: () -> Unit = {},
                     actionIconContentColor = Color.White
                 )
             )
+            }
         },
         bottomBar = {
             if (screen == AppScreen.MAIN) {
@@ -191,9 +226,18 @@ onPickModelFolder: () -> Unit = {},
                 }
                 }
             }
-        }
+        },
+        containerColor = if (screen == AppScreen.SCREEN_BOARD) Color.Black else MaterialTheme.colorScheme.background
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        Box(
+            Modifier.then(
+                if (screen == AppScreen.SCREEN_BOARD) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.padding(padding).fillMaxSize()
+                }
+            )
+        ) {
             when (screen) {
                 AppScreen.MAIN -> HomeScreen(
                     ui = ui,
@@ -208,7 +252,10 @@ onPickModelFolder: () -> Unit = {},
                     onOpenEvents = { navigateTo(AppScreen.EVENTS) },
                     onOpenShare = { navigateTo(AppScreen.SHARE) },
                     onOpenSettings = { navigateTo(AppScreen.SETTINGS) },
+                    onOpenHive = { navigateTo(AppScreen.HIVE) },
                     onOpenAi = { navigateTo(AppScreen.AI) },
+                    onOpenStreamTest = { navigateTo(AppScreen.STREAM_TEST) },
+                    onOpenScreenBoard = { navigateTo(AppScreen.SCREEN_BOARD) },
                     onToggleMonitor = onToggleMonitor
                 )
                 AppScreen.AI -> AiScreen(
@@ -229,8 +276,14 @@ onPickModelFolder: () -> Unit = {},
                     onRecordDurationChange = onRecordDurationChange,
                     onThresholdChange = onThresholdChange,
                     onKeepScreenOnChange = onKeepScreenOnChange,
+                    onUsbAttachChange = onUsbAttachChange,
+                    onPowerGuardEnabledChange = onPowerGuardEnabledChange,
+                    onPowerGuardModeChange = onPowerGuardModeChange,
+                    onTempGuardEnabledChange = onTempGuardEnabledChange,
+                    powerGuard = powerGuard,
                     onRequestBatteryExemption = onRequestBatteryExemption,
                     onVideoTargetChange = onVideoTargetChange,
+                    onCameraChange = onCameraChange,
                     onStorageLimitMbChange = onStorageLimitMbChange,
                     onMonitorSegmentChange = onMonitorSegmentChange,
                     onPushUrlChange = onPushUrlChange,
@@ -258,6 +311,34 @@ onPickModelFolder = onPickModelFolder
                     onFetchRemote = onFetchRemoteShare,
                     onDownloadRemote = onDownloadRemoteShare,
                     onClearWhitelist = onClearShareWhitelist
+                )
+                AppScreen.HIVE -> HiveScreen(
+                    state = hiveState,
+                    onToggleEnabled = onToggleHive,
+                    onSetName = onHiveNameChange,
+                    onOpenPairWindow = onOpenHivePairWindow,
+                    onClosePairWindow = onCloseHivePairWindow,
+                    onConfirmPending = onConfirmHivePending,
+                    onDenyPending = onDenyHivePending,
+                    onPairStart = onStartHivePair,
+                    onConfirmOutgoing = onConfirmHiveOutgoing,
+                    onDenyOutgoing = onDenyHiveOutgoing,
+                    onRevokeTrust = onRevokeHiveTrust,
+                    onResetIdentity = onResetHiveIdentity,
+                    onScreenOpen = onHiveScreenOpen,
+                    onSetAllowedOps = onSetHiveAllowedOps,
+                    onShowCapsDetail = onShowHiveCapsDetail,
+                    onClearCapsDetail = onClearHiveCapsDetail,
+                    onOpenAccessLog = onOpenHiveAccessLog
+                )
+                AppScreen.STREAM_TEST -> StreamTestScreen(
+                    ui = ui,
+                    hiveState = hiveState,
+                    hasCameraPermission = hasCameraPermission,
+                    onRequestPermission = onRequestPermission
+                )
+                AppScreen.SCREEN_BOARD -> ScreenBoardScreen(
+                    onExit = { navigateTo(AppScreen.MAIN) }
                 )
             }
         }

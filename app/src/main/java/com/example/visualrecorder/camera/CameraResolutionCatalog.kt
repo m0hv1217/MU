@@ -37,18 +37,23 @@ object CameraResolutionCatalog {
         Tier("480p", listOf(Size(720, 480), Size(640, 480)))
     )
 
-    fun probe(context: Context): List<CameraResolutionOption> = runCatching {
+    fun probe(context: Context, cameraId: String = ""): List<CameraResolutionOption> = runCatching {
         val manager = context.applicationContext
             .getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             ?: return@runCatching emptyList()
-        val characteristics = manager.cameraIdList.mapNotNull { id ->
-            runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+        val entries = manager.cameraIdList.mapNotNull { id ->
+            runCatching { id to manager.getCameraCharacteristics(id) }.getOrNull()
         }
-        if (characteristics.isEmpty()) return@runCatching emptyList()
+        if (entries.isEmpty()) return@runCatching emptyList()
 
-        val primary = characteristics.firstOrNull {
-            it.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: characteristics.first()
+        // 指定了 cameraId 就优先用那颗；空或找不到时退回原来的「后置优先」逻辑。
+        val primary = (if (cameraId.isNotBlank()) {
+            entries.firstOrNull { it.first == cameraId }?.second
+        } else {
+            null
+        }) ?: entries.firstOrNull { (_, ch) ->
+            ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }?.second ?: entries.first().second
 
         val map = primary.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: return@runCatching emptyList()
@@ -86,8 +91,8 @@ object CameraResolutionCatalog {
     }.getOrDefault(emptyList())
 
     /** 本机可录档位里像素数最小的一档；探不到时返回 null。 */
-    fun smallestNative(context: Context): CameraResolutionOption? =
-        probe(context).minByOrNull { it.width.toLong() * it.height }
+    fun smallestNative(context: Context, cameraId: String = ""): CameraResolutionOption? =
+        probe(context, cameraId).minByOrNull { it.width.toLong() * it.height }
 
     /**
      * 把用户选择的目标尺寸映射成相机真正该录的尺寸。
@@ -98,10 +103,11 @@ object CameraResolutionCatalog {
     fun recordingTargetFor(
         context: Context,
         requestedWidth: Int,
-        requestedHeight: Int
+        requestedHeight: Int,
+        cameraId: String = ""
     ): Pair<Int, Int> {
         if (requestedWidth <= 0 || requestedHeight <= 0) return 0 to 0
-        val options = probe(context)
+        val options = probe(context, cameraId)
         if (options.isEmpty()) return requestedWidth to requestedHeight
         val exactNative = options.any {
             it.width == requestedWidth && it.height == requestedHeight

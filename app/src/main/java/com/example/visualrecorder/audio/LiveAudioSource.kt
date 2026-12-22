@@ -1,6 +1,9 @@
 package com.example.visualrecorder.audio
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -33,6 +36,11 @@ object LiveAudioSource {
 
     private var record: AudioRecord? = null
     private var worker: Thread? = null
+    @Volatile private var appContext: Context? = null
+
+    /** 每个订阅者一条独立队列：外接 /attach/mic.pcm 与共享页互不抢数据。 */
+    private val subscribers = LinkedHashMap<Long, ArrayDeque<ShortArray>>()
+    private var nextSubscriberId = 1L
 
     @Volatile private var running = false
     @Volatile private var lastTouchMs = 0L
@@ -42,12 +50,66 @@ object LiveAudioSource {
 
     fun errorText(): String? = lastError
 
-    /** 确保麦克风在采。返回 false 时 [errorText] 说明原因（多半是麦克风被录音占用）。 */
+    /** 进程级 Application 上下文（只用来判断 RECORD_AUDIO 权限，便于区分"未授权"和"被占用"）。 */
+    fun attach(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    private fun hasRecordPermission(): Boolean? {
+        val ctx = appContext ?: return null
+        return ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /** 一个独立的音频订阅：有自己的队列，互不抢数据；用完必须 close()。 */
+    class Subscription internal constructor(private val key: Long) {
+        fun take(): ShortArray? = LiveAudioSource.takeSubscription(this)
+        fun close() = LiveAudioSource.closeSubscription(this)
+        internal fun id(): Long = key
+    }
+
+    /** 新建一个从"现在"开始收数据的独立订阅。 */
+    fun subscribe(): Subscription = synchronized(lock) {
+        val id = nextSubscriberId++
+        subscribers[id] = ArrayDeque()
+        Subscription(id)
+    }
+
+    internal fun takeSubscription(sub: Subscription): ShortArray? = synchronized(lock) {
+        val queue = subscribers[sub.id()] ?: return null
+        if (queue.isEmpty()) return null
+        var total = 0
+        queue.forEach { total += it.size }
+        val out = ShortArray(total)
+        var offset = 0
+        while (queue.isNotEmpty()) {
+            val chunk = queue.removeFirst()
+            System.arraycopy(chunk, 0, out, offset, chunk.size)
+            offset += chunk.size
+        }
+        out
+    }
+
+    internal fun closeSubscription(sub: Subscription) {
+        synchronized(lock) {
+            subscribers.remove(sub.id())
+        }
+    }
+
+    /** 当前还开着的订阅数（外接关麦前用它确认没有别的消费者）。 */
+    fun subscriberCount(): Int = synchronized(lock) { subscribers.size }
+
+    /** 确保麦克风在采。返回 false 时 [errorText] 说明原因（未授权 / 被录音占用 / 不支持）。 */
     @SuppressLint("MissingPermission")
     fun ensureRunning(): Boolean {
         synchronized(lock) {
             lastTouchMs = System.currentTimeMillis()
             if (running && record != null) return true
+            if (hasRecordPermission() == false) {
+                lastError = "未授予麦克风权限"
+                Log.w(TAG, lastError!!)
+                return false
+            }
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -68,13 +130,21 @@ object LiveAudioSource {
                     bufferSize
                 )
             }.getOrElse {
-                lastError = "打不开麦克风（可能正在录音）"
+                lastError = if (it is SecurityException || hasRecordPermission() == false) {
+                    "未授予麦克风权限"
+                } else {
+                    "打不开麦克风（可能正在录音）"
+                }
                 Log.w(TAG, lastError!!, it)
                 return false
             }
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
                 runCatching { rec.release() }
-                lastError = "麦克风被占用或未授权"
+                lastError = if (hasRecordPermission() == false) {
+                    "未授予麦克风权限"
+                } else {
+                    "麦克风被占用（可能正在录音）"
+                }
                 Log.w(TAG, lastError!!)
                 return false
             }
@@ -83,7 +153,8 @@ object LiveAudioSource {
             lastError = null
             ringPos = 0
             ringFilled = 0
-            synchronized(lock) { pending.clear() }
+            pending.clear()
+            subscribers.values.forEach { it.clear() }
             worker = Thread({ loop(rec) }, "MU-LiveAudio").apply {
                 isDaemon = true
                 start()
@@ -136,6 +207,7 @@ object LiveAudioSource {
                 }
             }
             pending.clear()
+            subscribers.values.forEach { it.clear() }
             ringFilled = 0
             ringPos = 0
         }
@@ -147,7 +219,11 @@ object LiveAudioSource {
         try {
             rec.startRecording()
         } catch (t: Throwable) {
-            lastError = "开始录音失败"
+            lastError = if (t is SecurityException || hasRecordPermission() == false) {
+                "未授予麦克风权限"
+            } else {
+                "开始录音失败"
+            }
             Log.w(TAG, lastError!!, t)
             synchronized(lock) { running = false }
             return
@@ -179,6 +255,10 @@ object LiveAudioSource {
             System.arraycopy(buf, 0, copy, 0, count)
             pending.addLast(copy)
             while (pending.size > MAX_PENDING_CHUNKS) pending.removeFirst()
+            for (queue in subscribers.values) {
+                queue.addLast(copy)
+                while (queue.size > MAX_PENDING_CHUNKS) queue.removeFirst()
+            }
             for (i in 0 until count) {
                 ring[ringPos] = buf[i]
                 ringPos = (ringPos + 1) % ring.size

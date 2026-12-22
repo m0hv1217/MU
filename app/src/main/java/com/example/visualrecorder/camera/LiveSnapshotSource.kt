@@ -7,7 +7,6 @@ import android.graphics.YuvImage
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
-import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -92,10 +91,15 @@ class LiveSnapshotSource {
     }
 
     /**
-     * 绑定后置摄像头的 ImageAnalysis，只保留最新一帧。
+     * 绑定所选摄像头（默认后置）的 ImageAnalysis，只保留最新一帧。
      * 同一进程内同一时刻只允许一个 LiveSnapshotSource 占用相机。
      */
-    suspend fun start(context: Context, lifecycleOwner: LifecycleOwner, camera: CameraController? = null) {
+    suspend fun start(
+        context: Context,
+        lifecycleOwner: LifecycleOwner,
+        camera: CameraController? = null,
+        cameraId: String = ""
+    ) {
         check(ownsGlobalSlot.compareAndSet(false, true)) { "监控直播已经在运行" }
         try {
             withContext(Dispatchers.Main.immediate) {
@@ -183,7 +187,7 @@ class LiveSnapshotSource {
                         cameraProvider.unbindAll()
                         cameraProvider.bindToLifecycle(
                             lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            CameraCatalog.resolveSelector(cameraProvider, cameraId),
                             imageAnalysis
                         )
                     }

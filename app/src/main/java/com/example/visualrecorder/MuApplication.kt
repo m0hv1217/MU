@@ -12,6 +12,9 @@ import com.example.visualrecorder.data.EventStore
 import com.example.visualrecorder.ai.ModelStore
 import com.example.visualrecorder.share.ShareServer
 import com.example.visualrecorder.storage.StorageManager
+import com.example.visualrecorder.power.PowerGuard
+import com.example.visualrecorder.share.AttachServer
+import com.example.visualrecorder.hive.android.HiveEngine
 import com.example.visualrecorder.ai.FaceOnnxAnalyzer
 import com.example.visualrecorder.ai.FaceRecognizer
 import com.example.visualrecorder.ai.YoloOnnxAnalyzer
@@ -36,6 +39,38 @@ class MuApplication : Application(), LifecycleOwner {
     val storage: StorageManager by lazy { StorageManager(this) }
     val shareServer: ShareServer by lazy { ShareServer(this, eventStore, storage) }
 
+    /** 进程级电量守护：读电池、按策略暂停/恢复共享与采集，并给 /status 提供电量。 */
+    val powerGuard: PowerGuard by lazy { PowerGuard(this) }
+
+    /** 进程级蜂群 HiveLink 底座（独立于旧共享服务；UI 打开且 hiveEnabled=true 时才启动）。 */
+    val hive: HiveEngine by lazy { HiveEngine(this) }
+
+    /** 进程级 USB 外接服务端（只绑 127.0.0.1:8935；仅 usbAttachActive 时监听）。 */
+    val attachServer: AttachServer by lazy { AttachServer(this) }
+
+    /** USB 外接是否处于开启状态（进程级、不落盘；App 重启后不自动开）。 */
+    val usbAttachActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 最近一次 USB 外接错误文案（设置页红字 / 服务启动失败提示）。 */
+    @Volatile var usbAttachError: String? = null
+
+    /** USB 外接开/关次数（状态观察与排查用，不参与业务）。 */
+    @Volatile var usbAttachStartCount: Int = 0
+    @Volatile var usbAttachStopCount: Int = 0
+
+    /** 进程级外接宿主回调（由 EventController 注册），Activity 销毁后也由这里收口。 */
+    @Volatile var attachHost: UsbAttachHost? = null
+
+    /** USB 外接宿主接口：状态不挂在 Activity 的 lifecycleScope 上。 */
+    interface UsbAttachHost {
+        suspend fun setUsbAttach(on: Boolean): Result<Unit>
+        suspend fun ensureAttachCamera(): Result<Unit>
+        fun latestAttachFrame(): ByteArray?
+        fun attachActiveFlag(): Boolean
+        fun attachCameraId(): String
+        fun onUsbAttachFailure(message: String)
+    }
+
     private val registry = LifecycleRegistry(this)
 
     override val lifecycle: Lifecycle
@@ -44,6 +79,11 @@ class MuApplication : Application(), LifecycleOwner {
     override fun onCreate() {
         super.onCreate()
         registry.currentState = Lifecycle.State.RESUMED
+        // USB 外接：让 LiveAudioSource 能判断 RECORD_AUDIO 权限（区分"未授权"与"被占用"）
+        com.example.visualrecorder.audio.LiveAudioSource.attach(this)
+        // 电量守护：先启动，保证电池广播/策略状态在 UI 与共享上报之前就绪
+        runCatching { powerGuard.start() }
+            .onFailure { android.util.Log.w("MuApplication", "电量守护启动失败", it) }
         // 注册内置的「画面活动」分析器：不需要模型文件，先让 AI 链路真的跑起来。
         // 以后接大模型时，写一个 FrameAnalyzer 实现再注册一个即可，界面无需改动。
         AiRegistry.register(MotionAnalyzer())
@@ -130,6 +170,34 @@ class MuApplication : Application(), LifecycleOwner {
                 }
             }.onFailure { android.util.Log.w("MuApplication", "SNN 自检失败", it) }
         }.start()
+    }
+
+    /**
+     * 服务启动失败（缺权限 / 锁屏或后台限制 / startForeground 抛异常）时统一收口：
+     * 清掉进程级开关、停 8935、把中文错误同步给 EventController / 设置页。
+     */
+    fun onUsbAttachServiceFailure(message: String) {
+        usbAttachActive.set(false)
+        usbAttachError = message
+        runCatching { attachServer.stop() }
+        attachHost?.onUsbAttachFailure(message)
+    }
+
+    /** 通知栏「停止外接」按钮 / 服务侧调用的统一关闭入口（幂等）。 */
+    suspend fun stopUsbAttachFromService() {
+        val host = attachHost
+        if (host != null) {
+            runCatching { host.setUsbAttach(false) }
+        } else {
+            usbAttachActive.set(false)
+            usbAttachError = null
+            runCatching { attachServer.stop() }
+            if (!shareServer.isRunning &&
+                com.example.visualrecorder.audio.LiveAudioSource.subscriberCount() == 0
+            ) {
+                com.example.visualrecorder.audio.LiveAudioSource.stop()
+            }
+        }
     }
 
     /** 调试自检：把一段 wav 放进 files/debug_voice.wav，启动时算一次声纹并打日志。 */

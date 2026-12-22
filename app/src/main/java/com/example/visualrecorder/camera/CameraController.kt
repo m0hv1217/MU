@@ -69,6 +69,8 @@ class CameraController(
     private var activeRecording: Recording? = null
     private var activeStopSignal: CompletableDeferred<Unit>? = null
     private var boundUseCases = BoundUseCases.NONE
+    /** 当前相机绑定里是否包含 Preview（不在首页时没有可用 PreviewView，会跳过预览用例）。 */
+    private var previewBound = false
     private var videoTargetWidth = 0
     private var videoTargetHeight = 0
     private var resolvedImageTarget: Size? = null
@@ -89,6 +91,53 @@ class CameraController(
     var resolutionFallbackMessage: String? = null
         private set
 
+    /** 用户在设置页选中的摄像头 ID；空串 = CameraX 默认后置主摄。不新增构造参数以免尾随 lambda 绑错。 */
+    @Volatile
+    var selectedCameraId: String = ""
+
+    /** 所选摄像头不可用并回退默认后置时由 selector() 写入；正常为 null。 */
+    @Volatile
+    var cameraFallbackMessage: String? = null
+        private set
+
+    fun setCameraId(id: String) {
+        selectedCameraId = id.trim()
+    }
+
+    /**
+     * 切镜头时无条件丢弃按旧镜头算出的录制定档与用例缓存；
+     * 下一次 ensureStarted() 会按新镜头重建 Recorder/ImageCapture。
+     */
+    fun resetForCameraChange() {
+        recorder = null
+        imageCapture = null
+        videoCapture = null
+        resolvedImageTarget = null
+        resolvedRecordingSize = null
+        resolutionFallbackMessage = null
+        cameraFallbackMessage = null
+        boundUseCases = BoundUseCases.NONE
+        previewBound = false
+        initialized = false
+    }
+
+    /**
+     * 按 selectedCameraId 构造 CameraSelector；空 id 用默认后置主摄。
+     * 所选 id 不可用（provider 非空但 hasCamera=false）时回退默认后置并写入 cameraFallbackMessage。
+     */
+    private fun selector(): CameraSelector {
+        val id = selectedCameraId
+        if (id.isBlank()) {
+            cameraFallbackMessage = null
+            return CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        val p = provider
+        val resolved = CameraCatalog.resolveSelector(p, id)
+        val fellBack = p != null && resolved === CameraSelector.DEFAULT_BACK_CAMERA
+        cameraFallbackMessage = if (fellBack) "所选摄像头不可用，已用后置主摄" else null
+        return resolved
+    }
+
     val cacheDirectory: File get() = context.cacheDir
     val recordingResolution: Size? get() = resolvedRecordingSize
 
@@ -101,7 +150,68 @@ class CameraController(
 
     fun attachPreviewView(view: PreviewView) {
         previewView = view
-        preview?.setSurfaceProvider(view.surfaceProvider)
+        // Compose 里 factory 回调时 view 可能还没 attach 到窗口；等 attach 后再设置 surface，
+        // 并在相机已启动但当时不在首页（没带 Preview 绑定）的情况下补绑一次预览。
+        view.post {
+            if (previewView !== view || !view.isAttachedToWindow) return@post
+            val pv = preview ?: Preview.Builder().build().also { preview = it }
+            pv.setSurfaceProvider(view.surfaceProvider)
+            if (initialized && !previewBound) rebindWithPreviewNow()
+        }
+    }
+
+    /** 只有 PreviewView 真正挂在窗口上时才把 Preview 纳入绑定，避免切到别的页面后相机配置超时。 */
+    private fun attachedPreviewOrNull(): Preview? {
+        val view = previewView ?: return null
+        if (!view.isAttachedToWindow) return null
+        val pv = preview ?: Preview.Builder().build().also { preview = it }
+        pv.setSurfaceProvider(view.surfaceProvider)
+        return pv
+    }
+
+    /** 回到首页时，把之前因没有可用 PreviewView 而省掉的预览用例补绑回来。 */
+    private fun rebindWithPreviewNow() {
+        val p = provider ?: return
+        val previewUseCase = attachedPreviewOrNull() ?: return
+        val capture = imageCapture
+        val video = videoCapture
+        val previous = boundUseCases
+        val primary = when {
+            previous == BoundUseCases.ALL && capture != null && video != null ->
+                useCasesWith(previewUseCase, capture, video)
+            previous == BoundUseCases.RECORDING && video != null ->
+                useCasesWith(previewUseCase, video = video)
+            capture != null ->
+                useCasesWith(previewUseCase, capture)
+            video != null ->
+                useCasesWith(previewUseCase, video = video)
+            else -> return
+        }
+        runCatching {
+            p.unbindAll()
+            p.bindToLifecycle(lifecycleOwner, selector(), *primary)
+            previewBound = true
+            boundUseCases = when {
+                previous == BoundUseCases.ALL && capture != null && video != null -> BoundUseCases.ALL
+                previous == BoundUseCases.RECORDING && video != null -> BoundUseCases.RECORDING
+                capture != null -> BoundUseCases.SAMPLING
+                else -> BoundUseCases.RECORDING
+            }
+        }.onFailure { t ->
+            Log.w(TAG, "补绑预览失败，退回采样用例", t)
+            if (capture != null) {
+                runCatching {
+                    p.unbindAll()
+                    p.bindToLifecycle(
+                        lifecycleOwner,
+                        selector(),
+                        *useCasesWith(previewUseCase, capture)
+                    )
+                    boundUseCases = BoundUseCases.SAMPLING
+                    previewBound = true
+                }.onFailure { Log.w(TAG, "退回采样用例仍失败", it) }
+            }
+        }
     }
 
     /**
@@ -123,6 +233,7 @@ class CameraController(
         recorder = null
         videoCapture = null
         boundUseCases = BoundUseCases.NONE
+        previewBound = false
     }
 
     suspend fun ensureStarted(): Result<Unit> = withContext(Dispatchers.Main) {
@@ -132,7 +243,7 @@ class CameraController(
             }
             if (recorder == null) {
                 val cameraProvider = provider ?: error("相机未初始化")
-                val cameraInfo = cameraProvider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA)
+                val cameraInfo = cameraProvider.getCameraInfo(selector())
                 val config = buildRecorderConfig(cameraInfo)
                 resolvedImageTarget = config.imageTargetSize
                 resolvedRecordingSize = config.recordingSize
@@ -161,6 +272,7 @@ class CameraController(
             initialized = false
             provider = null
             boundUseCases = BoundUseCases.NONE
+            previewBound = false
             Result.failure(t)
         }
     }
@@ -247,19 +359,19 @@ class CameraController(
 
     private suspend fun bindAllOrSamplingFallback(): Boolean = withContext(Dispatchers.Main) {
         val p = provider ?: error("相机未初始化")
-        val previewUseCase = preview ?: Preview.Builder().build().also { preview = it }
+        val previewUseCase = attachedPreviewOrNull()
         val capture = imageCapture ?: error("ImageCapture 未创建")
         val video = videoCapture ?: error("VideoCapture 未创建")
-        previewUseCase.setSurfaceProvider(previewView?.surfaceProvider)
         val withAnalysis = liveAnalysis != null
         p.unbindAll()
         try {
             p.bindToLifecycle(
                 lifecycleOwner,
-                CameraSelector.DEFAULT_BACK_CAMERA,
+                selector(),
                 *useCasesWith(previewUseCase, capture, video)
             )
             boundUseCases = BoundUseCases.ALL
+            previewBound = previewUseCase != null
             true
         } catch (t: Throwable) {
             Log.w(TAG, "三路用例并行绑定失败，退回采样用例", t)
@@ -272,10 +384,11 @@ class CameraController(
             }
             p.bindToLifecycle(
                 lifecycleOwner,
-                CameraSelector.DEFAULT_BACK_CAMERA,
+                selector(),
                 *useCasesWith(previewUseCase, capture)
             )
             boundUseCases = BoundUseCases.SAMPLING
+            previewBound = previewUseCase != null
             false
         }
     }
@@ -321,12 +434,12 @@ class CameraController(
     private suspend fun ensureSamplingBinding() = withContext(Dispatchers.Main) {
         if (boundUseCases == BoundUseCases.SAMPLING || boundUseCases == BoundUseCases.ALL) return@withContext
         val p = provider ?: error("相机未初始化")
-        val previewUseCase = preview ?: Preview.Builder().build().also { preview = it }
+        val previewUseCase = attachedPreviewOrNull()
         val capture = imageCapture ?: error("ImageCapture 未创建")
-        previewUseCase.setSurfaceProvider(previewView?.surfaceProvider)
         p.unbindAll()
-        p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, *useCasesWith(previewUseCase, capture))
+        p.bindToLifecycle(lifecycleOwner, selector(), *useCasesWith(previewUseCase, capture))
         boundUseCases = BoundUseCases.SAMPLING
+        previewBound = previewUseCase != null
     }
 
     private suspend fun ensureRecordingBinding(): Boolean = withContext(Dispatchers.Main) {
@@ -334,12 +447,12 @@ class CameraController(
             return@withContext true
         }
         val p = provider ?: error("相机未初始化")
-        val previewUseCase = preview ?: Preview.Builder().build().also { preview = it }
+        val previewUseCase = attachedPreviewOrNull()
         val video = videoCapture ?: error("VideoCapture 未创建")
-        previewUseCase.setSurfaceProvider(previewView?.surfaceProvider)
         p.unbindAll()
-        p.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, *useCasesWith(previewUseCase, video = video))
+        p.bindToLifecycle(lifecycleOwner, selector(), *useCasesWith(previewUseCase, video = video))
         boundUseCases = BoundUseCases.RECORDING
+        previewBound = previewUseCase != null
         true
     }
 
@@ -566,6 +679,7 @@ class CameraController(
         requestStopActiveRecording()
         runCatching { provider?.unbindAll() }
         boundUseCases = BoundUseCases.NONE
+        previewBound = false
         initialized = false
     }
 

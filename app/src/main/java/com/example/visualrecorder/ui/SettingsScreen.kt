@@ -32,10 +32,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.visualrecorder.camera.CameraCatalog
+import com.example.visualrecorder.camera.CameraOption
 import com.example.visualrecorder.camera.CameraResolutionCatalog
 import com.example.visualrecorder.camera.CameraResolutionOption
 import com.example.visualrecorder.data.EventRecord
+import com.example.visualrecorder.event.RecorderState
 import com.example.visualrecorder.event.RecorderUiState
+import com.example.visualrecorder.power.PowerGuardModes
+import com.example.visualrecorder.power.PowerGuardSnapshot
 import com.example.visualrecorder.settings.RecorderSettings
 import com.example.visualrecorder.video.PrerollSettings
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +62,7 @@ fun SettingsScreen(
     onRecordDurationChange: (Int) -> Unit,
     onThresholdChange: (Int) -> Unit,
     onKeepScreenOnChange: (Boolean) -> Unit,
+    onUsbAttachChange: (Boolean) -> Unit = {},
     onRequestBatteryExemption: () -> Unit = {},
     onRecordAudioChange: (Boolean) -> Unit = {},
     onCaptureModeChange: (com.example.visualrecorder.settings.CaptureMode) -> Unit = {},
@@ -64,21 +70,35 @@ fun SettingsScreen(
     onPickModelFile: () -> Unit = {},
     onPickModelFolder: () -> Unit = {},
     onVideoTargetChange: (Int, Int) -> Unit,
+    onCameraChange: (String) -> Unit = {},
     onStorageLimitMbChange: (Int) -> Unit,
     onMonitorSegmentChange: (Int) -> Unit = {},
     onPushUrlChange: (String) -> Unit = {},
-    onOpenAiFromSettings: () -> Unit = {}
+    onOpenAiFromSettings: () -> Unit = {},
+    onPowerGuardEnabledChange: (Boolean) -> Unit = {},
+    onPowerGuardModeChange: (String) -> Unit = {},
+    onTempGuardEnabledChange: (Boolean) -> Unit = {},
+    powerGuard: PowerGuardSnapshot = PowerGuardSnapshot()
 ) {
     val context = LocalContext.current
     val prerollEnabled by PrerollSettings.enabled.collectAsState()
     var resolutions by remember { mutableStateOf(emptyList<CameraResolutionOption>()) }
+    var cameras by remember { mutableStateOf(emptyList<CameraOption>()) }
+    var camerasLoaded by remember { mutableStateOf(false) }
+    var cameraRejectMessage by remember { mutableStateOf<String?>(null) }
     var resolutionExpanded by remember { mutableStateOf(false) }
     var storageExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(ui.cameraId) {
         resolutions = withContext(Dispatchers.IO) {
-            CameraResolutionCatalog.probe(context)
+            CameraResolutionCatalog.probe(context, ui.cameraId)
         }
+    }
+    LaunchedEffect(Unit) {
+        cameras = withContext(Dispatchers.IO) {
+            runCatching { CameraCatalog.enumerate(context) }.getOrDefault(emptyList())
+        }
+        camerasLoaded = true
     }
 
     val targetText = if (ui.videoTargetWidth > 0 && ui.videoTargetHeight > 0) {
@@ -135,6 +155,64 @@ fun SettingsScreen(
         }
 
         SettingsCard(
+            title = "摄像头",
+            valueText = cameras.firstOrNull { it.id == ui.cameraId }?.label
+                ?: if (ui.cameraId.isBlank()) "默认" else "ID ${ui.cameraId}",
+            description = "预览、拍照、录像、监控、预录和共享实时画面都用选中的摄像头；录制/监控/直播进行中不能切换；切镜头会按新镜头重新匹配分辨率。"
+        ) {
+            val selectCamera: (String) -> Unit = { id ->
+                val blocked = ui.cameraRestarting || ui.state == RecorderState.RECORDING ||
+                    ui.monitorActive || ui.liveActive
+                if (blocked) {
+                    cameraRejectMessage = if (ui.liveActive) {
+                        "监控直播中不能切换摄像头，请先关闭直播"
+                    } else {
+                        "录制/监控中不能切换摄像头，请先停止录制"
+                    }
+                } else {
+                    cameraRejectMessage = null
+                    onCameraChange(id)
+                }
+            }
+            CameraOptionRow(
+                selected = ui.cameraId.isEmpty(),
+                text = "默认（后置主摄）",
+                onClick = { selectCamera("") }
+            )
+            if (!camerasLoaded) {
+                Text("正在读取摄像头\u2026", fontSize = 12.sp, color = Color(0xFF607D8B))
+            } else if (cameras.isEmpty()) {
+                Text("没读到摄像头", fontSize = 12.sp, color = Color(0xFFB71C1C))
+            } else {
+                cameras.forEach { cam ->
+                    val focalText = cam.equivFocalMm?.let { "≈${it}mm" }
+                        ?: cam.focalMm?.let { String.format(Locale.US, "%.1fmm", it) }
+                    val text = buildString {
+                        append(cam.label)
+                        append(" \u00B7 ID ").append(cam.id)
+                        if (focalText != null && !cam.label.contains("≈")) {
+                            append(" \u00B7 ").append(focalText)
+                        }
+                    }
+                    CameraOptionRow(
+                        selected = ui.cameraId == cam.id,
+                        text = text,
+                        onClick = { selectCamera(cam.id) }
+                    )
+                }
+            }
+            cameraRejectMessage?.let { message ->
+                Text(message, fontSize = 12.sp, color = Color(0xFFB71C1C))
+            }
+            ui.cameraSwitchMessage?.let { message ->
+                Text(message, fontSize = 12.sp, color = Color(0xFF1565C0))
+            }
+            ui.cameraFallbackMessage?.let { message ->
+                Text(message, fontSize = 12.sp, color = Color(0xFFB71C1C))
+            }
+        }
+
+        SettingsCard(
             title = "录制分辨率",
             valueText = targetText,
             description = "分辨率越低越省空间；估算按当前录像时长 ${ui.recordDurationSec} 秒折算。640\u00D7360/426\u00D7240 这两档会先按本机最小原生档录制，再自动压缩；压缩期间可以继续录，但会更耗电。"
@@ -145,7 +223,7 @@ fun SettingsScreen(
                     else "选择分辨率（${resolutions.size + compressionTiers.size} 档）"
                 )
             }
-            if (ui.cameraRestarting) {
+            if (ui.cameraRestarting && ui.cameraSwitchMessage == null) {
                 Text(
                     "相机正在按新分辨率重启，请稍候\u2026",
                     fontSize = 12.sp,
@@ -225,9 +303,9 @@ fun SettingsScreen(
                 Text(message, fontSize = 12.sp, color = Color(0xFFB71C1C))
             }
             // 设备原生尺寸（不在四档里的）：选中就按最接近的原生档录制，录完压到这个尺寸
-            val nativeExtra = remember(resolutions.size) {
+            val nativeExtra = remember(ui.cameraId, resolutions.size) {
                 com.example.visualrecorder.device.DeviceCapabilitiesProbe
-                    .primaryNativeSizes(context)
+                    .primaryNativeSizes(context, ui.cameraId)
                     .filter { it.width > 0 && it.height > 0 }
                     .filter { size ->
                         val area = size.width.toLong() * size.height
@@ -345,6 +423,95 @@ fun SettingsScreen(
                     )
                 }
                 Switch(checked = ui.keepScreenOn, onCheckedChange = onKeepScreenOnChange)
+            }
+        }
+
+        // ---- USB 外接（v2.10）：给电脑当麦克风/摄像头；默认关、不落盘、只回环 8935 ----
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "USB 外接（给电脑当麦克风/摄像头）",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            "只走 USB 线；打开后通知栏会显示『USB 外接中』；App 重启后需重新开。",
+                            fontSize = 12.sp,
+                            color = Color(0xFF607D8B)
+                        )
+                    }
+                    Switch(checked = ui.usbAttachActive, onCheckedChange = onUsbAttachChange)
+                }
+                ui.usbAttachError?.takeIf { it.isNotBlank() }?.let { message ->
+                    Text(
+                        message,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFC62828)
+                    )
+                }
+            }
+        }
+
+        // ---- 电量守护（v2.3）：总开关 / 三档模式 / 温度保护 / 当前实读 ----
+        SettingsCard(
+            title = "电量守护",
+            valueText = if (ui.powerGuardEnabled) "开" else "关",
+            description = "常驻时的省电策略：按电量和电池温度自动暂停/恢复共享与采集；改动立刻生效并保存。"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = ui.powerGuardEnabled, onCheckedChange = onPowerGuardEnabledChange)
+                Text("  总开关（关闭后不再自动暂停或降档）", fontSize = 12.sp, color = Color(0xFF37474F))
+            }
+            val currentMode = RecorderSettings.normalizePowerGuardMode(ui.powerGuardMode)
+            val modeOptions = listOf(
+                Triple(PowerGuardModes.AUTO, "自动（默认）", "插电全速；未插电时熄屏并只在画面变化时分析，电量 <20% 暂停、≥25% 或插电恢复"),
+                Triple(PowerGuardModes.CHARGE_ONLY, "只在充电时共享", "不插电就暂停共享与采集，插上电自动恢复"),
+                Triple(PowerGuardModes.ALWAYS, "始终共享", "不按电量暂停（温度保护仍然生效）")
+            )
+            modeOptions.forEach { (mode, title, desc) ->
+                val selected = currentMode == mode
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (selected) Color(0xFFE3F2FD) else Color(0xFFF5F5F5),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onPowerGuardModeChange(mode) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = (if (selected) "● " else "○ ") + title,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) Color(0xFF1565C0) else Color(0xFF37474F)
+                    )
+                    Text(desc, fontSize = 11.sp, color = Color(0xFF607D8B))
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = ui.tempGuardEnabled, onCheckedChange = onTempGuardEnabledChange)
+                Text("  温度保护（≥43℃ 暂停，5 分钟后复测；降下来恢复）", fontSize = 12.sp, color = Color(0xFF37474F))
+            }
+            Text(
+                text = "当前实读：" + powerGuard.readingLine(),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (powerGuard.paused) Color(0xFFC62828) else Color(0xFF00695C)
+            )
         }
 
         // ---- 后台保活：熄屏后要能继续值守，必须让系统别把本应用当"省电对象"杀掉 ----
@@ -418,7 +585,6 @@ fun SettingsScreen(
             ) {
                 Switch(checked = ui.recordAudio, onCheckedChange = onRecordAudioChange)
             }
-        }
 
         SettingsCard(
             title = "智能分析与模型",
@@ -508,7 +674,7 @@ fun SettingsScreen(
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .clickable {
                         capabilitiesText = com.example.visualrecorder.device.DeviceCapabilitiesProbe
-                            .collect(context)
+                            .collect(context, ui.cameraId)
                             .asSummaryText()
                     }
             )
@@ -537,11 +703,20 @@ fun SettingsScreen(
         }
 
         Text(
-            text = "改动立即生效：采样间隔与阈值从下一轮采样开始使用，录像时长从下一次录像开始使用；切换录制分辨率会重启相机；前置画面开关最迟在下一次采样时生效。",
+            text = "改动立即生效：采样间隔与阈值从下一轮采样开始使用，录像时长从下一次录像开始使用；切换录制分辨率或摄像头会重启相机；前置画面开关最迟在下一次采样时生效。",
             fontSize = 12.sp,
             color = Color(0xFF607D8B)
         )
     }
+}
+
+@Composable
+private fun CameraOptionRow(
+    selected: Boolean,
+    text: String,
+    onClick: () -> Unit
+) {
+    ResolutionOptionRow(selected = selected, text = text, onClick = onClick)
 }
 
 @Composable

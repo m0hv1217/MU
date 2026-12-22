@@ -38,7 +38,17 @@ data class RecorderSettings(
     /** 认人开关：关掉只数脸、不认是谁（不影响「几 张脸」）。 */
     val faceRecognition: Boolean = DEFAULT_FACE_RECOGNITION,
     /** 声纹开关：关掉不判谁在说话（录音录像照常）。 */
-    val speakerRecognition: Boolean = DEFAULT_SPEAKER_RECOGNITION
+    val speakerRecognition: Boolean = DEFAULT_SPEAKER_RECOGNITION,
+    /** 电量守护总开关（默认开）：关闭后不再按电量/温度自动暂停或降档。 */
+    val powerGuardEnabled: Boolean = DEFAULT_POWER_GUARD_ENABLED,
+    /** 电量守护模式：auto=自动 / charge_only=只在充电时共享 / always=始终共享。 */
+    val powerGuardMode: String = DEFAULT_POWER_GUARD_MODE,
+    /** 电池温度保护：≥43℃ 暂停共享与采集，5 分钟后复测（默认开）。 */
+    val tempGuardEnabled: Boolean = DEFAULT_TEMP_GUARD_ENABLED,
+    /** 蜂群网络总开关（默认关）：开启后启动 Hive 底座与前台下发保活；冷启动时由 UI 恢复。 */
+    val hiveEnabled: Boolean = false,
+    /** 设置页选中的摄像头 ID；空串 = CameraX 默认后置主摄。 */
+    val cameraId: String = ""
 ) {
     companion object {
         const val MIN_INTERVAL = 3
@@ -67,6 +77,16 @@ data class RecorderSettings(
         const val DEFAULT_THRESHOLD = 80
         const val DEFAULT_KEEP_SCREEN_ON = true
         const val DEFAULT_STORAGE_LIMIT_MB = 2048
+        const val DEFAULT_POWER_GUARD_ENABLED = true
+        const val DEFAULT_POWER_GUARD_MODE = "auto"
+        const val DEFAULT_TEMP_GUARD_ENABLED = true
+
+        /** 未知/空值一律按 auto 处理。 */
+        fun normalizePowerGuardMode(mode: String?): String = when (mode) {
+            "charge_only" -> "charge_only"
+            "always" -> "always"
+            else -> DEFAULT_POWER_GUARD_MODE
+        }
     }
 }
 
@@ -95,6 +115,11 @@ class AppSettings(private val context: Context) {
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
         val FACE_RECOGNITION = booleanPreferencesKey("face_recognition")
         val SPEAKER_RECOGNITION = booleanPreferencesKey("speaker_recognition")
+        val POWER_GUARD_ENABLED = booleanPreferencesKey("power_guard_enabled")
+        val POWER_GUARD_MODE = stringPreferencesKey("power_guard_mode")
+        val TEMP_GUARD_ENABLED = booleanPreferencesKey("temp_guard_enabled")
+        val HIVE_ENABLED = booleanPreferencesKey("hive_enabled")
+        val CAMERA_ID = stringPreferencesKey("camera_id")
     }
 
     val settings: Flow<RecorderSettings> = context.settingsDataStore.data.map { prefs ->
@@ -126,6 +151,11 @@ class AppSettings(private val context: Context) {
             aiEnabled = prefs[Keys.AI_ENABLED] ?: RecorderSettings.DEFAULT_AI_ENABLED,
             faceRecognition = prefs[Keys.FACE_RECOGNITION] ?: RecorderSettings.DEFAULT_FACE_RECOGNITION,
             speakerRecognition = prefs[Keys.SPEAKER_RECOGNITION] ?: RecorderSettings.DEFAULT_SPEAKER_RECOGNITION,
+            powerGuardEnabled = prefs[Keys.POWER_GUARD_ENABLED] ?: RecorderSettings.DEFAULT_POWER_GUARD_ENABLED,
+            powerGuardMode = RecorderSettings.normalizePowerGuardMode(prefs[Keys.POWER_GUARD_MODE]),
+            tempGuardEnabled = prefs[Keys.TEMP_GUARD_ENABLED] ?: RecorderSettings.DEFAULT_TEMP_GUARD_ENABLED,
+            hiveEnabled = prefs[Keys.HIVE_ENABLED] ?: false,
+            cameraId = prefs[Keys.CAMERA_ID]?.trim().orEmpty(),
             pushUrl = prefs[Keys.PUSH_URL] ?: "",
             monitorSegmentSec = RecorderSettings.normalizeMonitorSegment(
                 prefs[Keys.MONITOR_SEGMENT_SEC] ?: RecorderSettings.DEFAULT_MONITOR_SEGMENT
@@ -214,5 +244,28 @@ class AppSettings(private val context: Context) {
         context.settingsDataStore.edit {
             it[Keys.STORAGE_LIMIT_MB] = limitMb.coerceAtLeast(0)
         }
+    }
+
+    suspend fun setPowerGuardEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.POWER_GUARD_ENABLED] = enabled }
+    }
+
+    suspend fun setPowerGuardMode(mode: String) {
+        context.settingsDataStore.edit {
+            it[Keys.POWER_GUARD_MODE] = RecorderSettings.normalizePowerGuardMode(mode)
+        }
+    }
+
+    suspend fun setTempGuardEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.TEMP_GUARD_ENABLED] = enabled }
+    }
+
+    suspend fun setHiveEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.HIVE_ENABLED] = enabled }
+    }
+
+    /** 保存设置页选中的摄像头 ID；空串 = 默认后置主摄。 */
+    suspend fun setCameraId(id: String) {
+        context.settingsDataStore.edit { it[Keys.CAMERA_ID] = id.trim() }
     }
 }
