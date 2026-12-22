@@ -195,8 +195,11 @@ Outputs are **debug-signed**; replace with your own release keystore before publ
 
 | File | For | Size |
 |---|---|---|
-| `mu-arm64-v8a.apk` | modern phones | 48.1 MB |
-| `mu-armv7.apk` | older 32-bit ARM phones | 42.9 MB |
+| `mu-arm64-v8a.apk` | modern phones | 49.1 MB |
+| `mu-armv7.apk` | older 32-bit ARM phones | 43.9 MB |
+| `MU-v2.14-source.zip` | source code zip (tag `v2.14`) | ~1 MB |
+
+The release also ships `SHA256SUMS.txt` (SHA-256) and `MD5SUMS.txt` (MD5).
 
 Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-file limit) are not shipped — run `./gradlew :app:assembleDebug` yourself.
 
@@ -204,8 +207,8 @@ Emulator builds (x86 / x86_64) and the universal APK (above GitHub's 100 MB per-
 
 | File | Size | SHA-256 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 50,411,757 bytes | `c958df467ac210a9336a890ac50a1ecdb8373c89709532844224566eaf7c1883` |
-| `mu-armv7.apk` | 45,003,657 bytes | `0fb579c7bbe3316ba5dcd0a8c6d879b0d222879150c5953d9140e737c99aefa5` |
+| `mu-arm64-v8a.apk` | 51,439,439 bytes | `d3c78f89dffce005d890a63515bc573364c11746b9c0f5e5a6b54b5dde2a2372` |
+| `mu-armv7.apk` | 46,031,339 bytes | `10776971838d9e7ab6e54a549b69d00b43c6242779064f7e34b47ce288c48307` |
 
 ```bash
 shasum -a 256 mu-arm64-v8a.apk     # Linux / macOS

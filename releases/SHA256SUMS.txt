@@ -1,6 +1,14 @@
-# 目-MU v2.2 预构建包校验值（SHA-256）
-# 校验方法：Windows  powershell -c "Get-FileHash <文件> -Algorithm SHA256"
-#           Linux/macOS  shasum -a 256 <文件>
+# 目-MU v2.14 预构建包校验值（SHA-256 与 MD5）
+# 校验方法（SHA-256）：Windows  powershell -c "Get-FileHash <文件> -Algorithm SHA256"
+#                    Linux/macOS  sha256sum <文件>
+# 校验方法（MD5）    ：Windows  powershell -c "Get-FileHash <文件> -Algorithm MD5"
+#                    Linux/macOS  md5sum <文件>
+# 源代码 zip 与发布页资产同名，其校验值见 Release 里的 SHA256SUMS.txt / MD5SUMS.txt。
 
-c958df467ac210a9336a890ac50a1ecdb8373c89709532844224566eaf7c1883  mu-arm64-v8a.apk  (50411757 bytes)
-0fb579c7bbe3316ba5dcd0a8c6d879b0d222879150c5953d9140e737c99aefa5  mu-armv7.apk  (45003657 bytes)
+## SHA-256
+d3c78f89dffce005d890a63515bc573364c11746b9c0f5e5a6b54b5dde2a2372  mu-arm64-v8a.apk  (51439439 bytes)
+10776971838d9e7ab6e54a549b69d00b43c6242779064f7e34b47ce288c48307  mu-armv7.apk  (46031339 bytes)
+
+## MD5
+1bf5810c364c205fd688395875afa746  mu-arm64-v8a.apk  (51439439 bytes)
+23a6f29c873ee1bbe37c57c0cbdaccee  mu-armv7.apk  (46031339 bytes)

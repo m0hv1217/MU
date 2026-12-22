@@ -219,8 +219,11 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 | 文件 | 适用 | 大小 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 主流手机（2017 年后的基本都是） | 48.1 MB |
-| `mu-armv7.apk` | 老手机（32 位 ARM） | 42.9 MB |
+| `mu-arm64-v8a.apk` | 主流手机（2017 年后的基本都是） | 49.1 MB |
+| `mu-armv7.apk` | 老手机（32 位 ARM） | 43.9 MB |
+| `MU-v2.14-source.zip` | 源代码 zip（对应 tag `v2.14`） | 约 1 MB |
+
+发布页还附校验文件 `SHA256SUMS.txt`（SHA-256）与 `MD5SUMS.txt`（MD5）。
 
 校验值记录在 [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)。
 模拟器用的 x86 / x86_64 包，以及超过 GitHub 单文件 100 MB 限制的通用版，请自行用 `./gradlew :app:assembleDebug` 构建。
@@ -229,8 +232,8 @@ app/build/outputs/apk/debug/app-universal-debug.apk      # 通用（很大）
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `mu-arm64-v8a.apk` | 50,411,757 字节 | `c958df467ac210a9336a890ac50a1ecdb8373c89709532844224566eaf7c1883` |
-| `mu-armv7.apk` | 45,003,657 字节 | `0fb579c7bbe3316ba5dcd0a8c6d879b0d222879150c5953d9140e737c99aefa5` |
+| `mu-arm64-v8a.apk` | 51,439,439 字节 | `d3c78f89dffce005d890a63515bc573364c11746b9c0f5e5a6b54b5dde2a2372` |
+| `mu-armv7.apk` | 46,031,339 字节 | `10776971838d9e7ab6e54a549b69d00b43c6242779064f7e34b47ce288c48307` |
 
 校验命令：
 
